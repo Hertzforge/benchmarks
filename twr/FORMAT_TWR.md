@@ -20,7 +20,7 @@ Code, all in `twr/`:
 | `batch.py` | Runs a job set through a runner and the scorer, at most 9 processes; can make the problems as it goes |
 | `pilot.py` | Clock time and disk of a batch, by law, frame and tier, and the projection of a matrix from it |
 | `pyloop/` | The Python loop: the five built-in laws restated, run on the same cases, writing the same run format |
-| `agree/` | The agreement set (the runner and the Python loop on the same 60 cases) and its comparison |
+| `agree/` | The agreement set (the runner and the Python loop on the same 120 cases) and its comparison |
 | `publication_check.py` | Every generated or shipped file: no avoided word, no local path, no listed name |
 | `tests/` | `python -m pytest twr/tests`; set `TWR_PROBLEMS` and `MTWR_TESTBED_CACHE` for the bit-identity test |
 
@@ -271,8 +271,8 @@ structures that take their scale from it are made. At most two structures with j
 disk at once (`--resident`). The disk a study needs is then a few problem folders and the run
 folders, not the whole set of problems at once.
 
-The agreement set is 60 cases: every combination of law, record kind and reference kind twice, on
-two different check structures, spread over them. It is run by the runner and by the Python loop. The tolerance is fixed before
+The agreement set is 120 cases: every combination of law, record kind and reference kind four
+times, on four different check structures, spread over them. It is run by the runner and by the Python loop. The tolerance is fixed before
 any run:
 
 - the same outcome class on at least 95 percent of the cases;

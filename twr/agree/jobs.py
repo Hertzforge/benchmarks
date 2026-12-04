@@ -1,12 +1,12 @@
 """The agreement set's job list: cases run by both the shipped runner and the Python loop, then compared
 (twr/agree/compare.py). Starts nothing.
 
-    python twr/agree/jobs.py --problems <problems folder> --base <folder> [--structures a,b,...] [--max 60]
+    python twr/agree/jobs.py --problems <problems folder> --base <folder> [--structures a,b,...] [--max 120]
 
-Every combination of record kind, reference kind and law (3 x 2 x 5 = 30) appears in turn, twice in the 60 cases
-of the default: the k-th case is combination k mod 30 on structure (k + k // 5 + k // 30) mod (structures) of the
-list, so the laws are spread over the frames, every frame is in the set, and on ten structures a combination's two
-cases are on different structures. The structures are those given, else the problems
+Every combination of record kind, reference kind and law (3 x 2 x 5 = 30) appears in turn, four times in the 120
+cases of the default: the k-th case is combination k mod 30 on structure (k + k // 5 + k // 30) mod (structures) of
+the list, so the laws are spread over the frames, every frame is in the set, and on ten structures a combination's
+four cases are on four different structures. The first 60 cases are the same at any --max of 60 or more. The structures are those given, else the problems
 present in --problems in name order (held-back ones never: their cases are refused). Writes <base>/cases/ (the cases,
 by twr/make_cases.py) and <base>/jobs.json; both arms run the same jobs.json through twr/batch.py:
 
@@ -26,7 +26,7 @@ import make_cases  # noqa: E402
 import plan  # noqa: E402
 
 
-def agreement_jobs(structures, n_max=60):
+def agreement_jobs(structures, n_max=120):
     combos = [(k, r, law) for k in plan.KINDS for r in plan.REFS for law in plan.LAWS]
     out, seen = [], set()
     for i in range(n_max):
@@ -44,7 +44,7 @@ def main(argv=None):
     ap.add_argument('--problems', required=True)
     ap.add_argument('--base', required=True)
     ap.add_argument('--structures', default=None)
-    ap.add_argument('--max', type=int, default=60)
+    ap.add_argument('--max', type=int, default=120)
     a = ap.parse_args(argv)
     ss = a.structures.split(',') if a.structures else sorted(
         p for p in os.listdir(a.problems) if os.path.exists(os.path.join(a.problems, p, 'problem.json')))

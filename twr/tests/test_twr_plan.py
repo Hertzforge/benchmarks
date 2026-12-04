@@ -28,15 +28,16 @@ def test_no_held_back_or_tuning_structure_is_in_the_matrix():
     assert set(h).isdisjoint(plan.structures())
 
 
-def test_the_agreement_set_covers_every_combination_twice_on_two_structures():
+def test_the_agreement_set_covers_every_combination_four_times_on_four_structures():
     ss = [f's{i}' for i in range(10)]
     js = agree_jobs.agreement_jobs(ss)
-    assert len(js) == 60
-    assert agree_jobs.agreement_jobs(ss, 30) == js[:30]       # the first 30 are the earlier set
+    assert len(js) == 120
+    assert agree_jobs.agreement_jobs(ss, 30) == js[:30]       # the earlier sets are its first cases
+    assert agree_jobs.agreement_jobs(ss, 60) == js[:60]
     combos = {}
     for j in js:
         combos.setdefault((j['kind'], j['ref'], j['law']), set()).add(j['problem'])
-    assert len(combos) == 30 and all(len(v) == 2 for v in combos.values())
+    assert len(combos) == 30 and all(len(v) == 4 for v in combos.values())
     assert {j['problem'] for j in js} == set(ss)
     assert len(agree_jobs.agreement_jobs(ss[:1])) == 30       # one structure: each combination once
     by_law = {}
