@@ -18,6 +18,7 @@ Code, all in `twr/`:
 | `plan.py` | The matrix: structures, record kinds, reference kinds, laws, jobs |
 | `record_jobs.py` | The study's and the audit's job sets, with their case files |
 | `batch.py` | Runs a job set through a runner and the scorer, at most 9 processes; can make the problems as it goes |
+| `start_agent.sh` | Starts a batch detached, as a launchd agent |
 | `pilot.py` | Clock time and disk of a batch, by law, frame and tier, and the projection of a matrix from it |
 | `pyloop/` | The Python loop: the five built-in laws restated, run on the same cases, writing the same run format |
 | `agree/` | The agreement set (the runner and the Python loop on the same 120 cases) and its comparison |
@@ -271,13 +272,49 @@ structures that take their scale from it are made. At most two structures with j
 disk at once (`--resident`). The disk a study needs is then a few problem folders and the run
 folders, not the whole set of problems at once.
 
+- No structure is made while the free disk is under `--min-free-make-gb`. The runs of the
+  structures already made go on, then the batch ends.
+- No run starts while the free disk is under `--min-free-gb`.
+- The batch is continued by starting it again. Every run already scored is skipped. A run folder
+  without a card, or a structure folder left by a start that did not end, is removed, and is
+  made or run again whole.
+- After every task, the batch writes `progress.json` beside its log. It gives the runs scored,
+  failed, skipped, running and left, overall and by frame, plus the free disk, the measured rate
+  of the current start, and the end time that rate gives. The log's last line is `BATCH END`.
+
+`start_agent.sh` starts a batch detached, as a launchd agent of the user. The agent's script,
+plist and output go in a folder given to it.
+
 The agreement set is 120 cases: every combination of law, record kind and reference kind four
-times, on four different check structures, spread over them. It is run by the runner and by the Python loop. The tolerance is fixed before
-any run:
+times, on four different check structures, spread over them. It is run by the runner and by the
+Python loop. The tolerance is fixed before any run:
 
 - the same outcome class on at least 95 percent of the cases;
 - the median over the cases of |20 log10(e_python / e_engine)| at most 0.5 dB, where e is the
   worst control's error on the last play at the highest rung reached.
+
+### The Agreement's Record
+
+The agreement failed on outcome. The lines were kept as fixed.
+
+| Reading | Line | All 120 | The 60 added after the first 60 |
+|---|---|---|---|
+| Same outcome class | at least 95 percent | 94.17 percent (113 of 120): outside | 93.33 percent (56 of 60): outside |
+| Median absolute error difference | at most 0.5 dB | 0.318 dB (105 cases): inside | 0.413 dB (52 cases): inside |
+
+In each of the seven cases that differ, both producers apply the same rule, and they fall on
+either side of its line:
+
+- In four Field cases, the engine's error rose by more than 5 percent on two plays in a row, so
+  its divergence rule ended the run. The loop's error rose more slowly, and its run ended not
+  passed.
+- In one Field case, the loop's error changed by under 5 percent at over 5 times the gate, so its
+  run ended at that rung. The engine's improved by more and went on.
+- In one Own case, the loop's model put the first drive over the first-drive bound. The engine's
+  model passed it, and the run diverged.
+- In one Field case, the engine left more lines untrusted than the loop did.
+
+The study's results are the shipped engine's only. No result of the Python loop enters any claim.
 
 ## 9. The Python Loop
 

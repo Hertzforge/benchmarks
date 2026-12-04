@@ -3,7 +3,8 @@ scorer.
 
     python twr/batch.py --problems <problems folder> --out <runs folder> --name <batch> --runner <mtwr_run> \
         --cases <case folder> [--jobs <jobs.json>] [--workers N] [--nice 10] [--only frame-6x6_s00,...] \
-        [--laws matrix] [--kinds stationary] [--refs own] [--min-free-gb 50] [--job-timeout 7200] \
+        [--laws matrix] [--kinds stationary] [--refs own] [--min-free-gb 50] [--min-free-make-gb 120] \
+        [--job-timeout 7200] \
         [--big-systems 24x12] [--big-at-once 2] [--cpu-share 0.5] [--cpu-poll 5] \
         [--random <Random problems folder> [--resident 2] [--gen-kinds ...] [--gen-refs ...] [--held-back]]
 
@@ -24,8 +25,12 @@ which is then a work folder: a structure is made, its cases are written into --c
 deleted when its jobs are done. A member (twr_model.member_of) is made before the structures that take their scale
 from it, and kept until they are made, even when it has no jobs of its own. At most --resident structures with jobs
 left are on disk at once (2 by default); while the jobs on disk are fewer than the workers, the next structure is made.
-The free-disk guard is read before each structure is made too. A structure whose jobs are all scored is not made
-again unless a structure still to run takes its scale from it.
+No structure is made while the free disk is under --min-free-make-gb (--min-free-gb when not given): the runs of the
+structures already made go on, and the batch then ends. A structure whose jobs are all scored is not made again
+unless a structure still to run takes its scale from it; a structure folder left by an earlier start that did not end
+is removed at the start (and made again if it is needed), so a batch is continued by starting it again. After every
+task the batch writes <out>/<batch>/progress.json: the runs scored, failed, skipped, running and left, the same by
+frame, the free disk, the measured rate of this start and the time it puts the end at.
 
 --cases: the set's case folder (twr/record_jobs.py writes it; each case is <cases>/<case_id>.json). --jobs: the job
 list (its entries carry their case_id); without it the matrix of twr/plan.py at the runs of record's guard, its
@@ -208,6 +213,7 @@ class Batch:
         self.gate_lock = threading.Lock()
         self.cpu_waits = 0
         self.problem_bytes_peak = 0
+        self.make_stop = None
 
     def cpu_gate(self):
         """Return once the machine's CPU use is at most --cpu-share of the cores (one caller reads it at a time)."""
@@ -241,7 +247,7 @@ class Batch:
         rd = os.path.join(self.root, j['problem'], cid)
         if os.path.exists(os.path.join(rd, 'card.json')):
             self.count('skipped'); self.log(f'skipped {cid}: already scored')
-            return
+            return 'skipped'
         with self.lock:
             if self.stop is None:
                 g = free_gb(self.root)
@@ -251,11 +257,11 @@ class Batch:
             stopped = self.stop
         if stopped:
             self.count('skipped'); self.log(f'skipped {cid}: {stopped}')
-            return
+            return 'skipped'
         case = case_path(a, j)
         if not os.path.exists(case):
             self.count('failed'); self.log(f'failed {cid}: no case file in the set')
-            return
+            return 'failed'
         if os.path.isdir(rd):
             shutil.rmtree(rd)                         # a run folder without a card is a run that did not finish
         os.makedirs(os.path.dirname(rd), exist_ok=True)
@@ -274,7 +280,7 @@ class Batch:
             info['failed'] = err.strip().splitlines()[-1] if err and err.strip() else f'runner exit {code}, no run.json'
             json.dump(info, open(os.path.join(rd, 'batch.json'), 'w'), indent=1)
             self.count('failed'); self.log(f"failed {cid}: the runner: {info['failed']}")
-            return
+            return 'failed'
         json.dump(info, open(os.path.join(rd, 'batch.json'), 'w'), indent=1)
         t1 = time.time()
         q = subprocess.run(runner_cmd(SCORER, a.nice) + [rd, '--root', a.problems, '--out', os.path.join(rd, 'card.tmp')],
@@ -284,13 +290,14 @@ class Batch:
             info['failed'] = 'scorer: ' + (q.stderr.strip().splitlines()[-1] if q.stderr.strip() else f'exit {q.returncode}')
             json.dump(info, open(os.path.join(rd, 'batch.json'), 'w'), indent=1)
             self.count('failed'); self.log(f"failed {cid}: {info['failed']}")
-            return
+            return 'failed'
         json.dump(info, open(os.path.join(rd, 'batch.json'), 'w'), indent=1)
         card = json.load(open(os.path.join(rd, 'card.tmp')))
         card['batch'] = dict(name=a.name, code_sha256=self.code, runner_sha256=self.runner_sha, runner_exit=code)
         json.dump(card, open(os.path.join(rd, 'card.json'), 'w'), indent=1, default=float)
         os.remove(os.path.join(rd, 'card.tmp'))
         self.count('done'); self.log(f'ran {cid} in {t_run:.1f} s')
+        return 'done'
 
     def is_big(self, j):
         return system_of(j['problem']) in self.big
@@ -331,12 +338,16 @@ class Batch:
         """Make structure s's problem and write the cases of its jobs still to run. Returns True when it was made."""
         a = self.a
         with self.lock:
-            if self.stop is None:
-                g = free_gb(a.problems)
-                if g < a.min_free_gb:
-                    self.stop = f'free disk {g:.1f} GB under {a.min_free_gb:g} GB'
-                    self.log_fh.write(f"{time.strftime('%H:%M:%S')} BATCH STOP {a.name}: {self.stop}; no more jobs start\n")
-            if self.stop:
+            g = free_gb(a.problems)
+            if self.stop is None and g < a.min_free_gb:
+                self.stop = f'free disk {g:.1f} GB under {a.min_free_gb:g} GB'
+                self.log_fh.write(f"{time.strftime('%H:%M:%S')} BATCH STOP {a.name}: {self.stop}; no more jobs start\n")
+            if self.make_stop is None and self.stop is None:
+                if g < a.min_free_make_gb:
+                    self.make_stop = f'free disk {g:.1f} GB under {a.min_free_make_gb:g} GB'
+                    self.log_fh.write(f"{time.strftime('%H:%M:%S')} MAKING STOP {a.name}: {self.make_stop}; no more "
+                                      f"structures are made\n")
+            if self.stop or self.make_stop:
                 return False
         self.cpu_gate()
         t0 = time.time()
@@ -383,7 +394,7 @@ class Batch:
         """The next task: ('make', s) or ('run', job), or None when nothing may start now."""
         runs = [j for s in self.order_s if self.state[s] == 'made' for j in self.unstarted[s]]
         run = next((j for j in runs if not self.is_big(j) or self.big_running < self.a.big_at_once), None)
-        s = None if self.stop else self.next_to_make()
+        s = None if (self.stop or self.make_stop) else self.next_to_make()
         may_make = s is not None and self.residents() < self.a.resident
         if may_make and len(runs) < self.a.workers:
             return ('make', s)
@@ -427,32 +438,69 @@ class Batch:
                     if self.is_big(x):
                         self.big_running += 1
                         self.most_big_at_once = max(self.most_big_at_once, self.big_running)
+            ok = status = None
             try:
                 if kind == 'make':
                     ok = self.generate(x)
                 else:
-                    self.job(x)
+                    status = self.job(x)
             finally:
                 with cond:
                     self.active -= 1
                     if kind == 'make':
                         self.state[x] = 'made' if ok else 'failed'
                         if not ok:
+                            halt = self.stop or self.make_stop
                             for j in self.unstarted[x]:
-                                self.count('skipped' if self.stop else 'failed')
-                                self.log(f"{'skipped' if self.stop else 'failed'} {j['case_id']}: "
-                                         f"{self.stop or 'its problem was not made'}")
+                                self.count('skipped' if halt else 'failed')
+                                self.tally(j, 'skipped' if halt else 'failed')
+                                self.log(f"{'skipped' if halt else 'failed'} {j['case_id']}: "
+                                         f"{halt or 'its problem was not made'}")
                             self.unstarted[x] = []
                         self.maybe_delete(x)
                         if tm.member_of(x) is not None:
                             self.maybe_delete(tm.member_of(x))
                     else:
                         s = x['problem']
+                        self.tally(x, status or 'failed')
                         self.running[s] -= 1
                         if self.is_big(x):
                             self.big_running -= 1
                         self.maybe_delete(s)
+                    self.write_progress()
                     cond.notify_all()
+
+    def tally(self, j, k):
+        self.by_frame[system_of(j['problem'])][k] += 1
+
+    def write_progress(self, final=False):
+        """<out>/<batch>/progress.json, written after every task: the runs scored (this start and before it), failed,
+        skipped, running and left, the same by frame, the free disk, this start's measured rate and the time it puts
+        the end at. Written to a temporary file and renamed, so a reader never sees half of it."""
+        now = time.time()
+        c = self.counts
+        frames = {}
+        for f, k in sorted(self.by_frame.items()):
+            frames[f] = dict(k, running=sum(self.running[s] for s in self.order_s if system_of(s) == f))
+            frames[f]['left'] = k['jobs'] - k['done'] - k['scored_before'] - k['failed'] - k['skipped']
+        finished = c['done'] + c['failed']
+        hours = (now - self.t_start) / 3600
+        rate = finished / hours if hours > 0 and finished else None
+        left = sum(v['left'] for v in frames.values())
+        eta_h = left / rate if rate else None
+        p = dict(batch=self.a.name, final=final, jobs=self.n_jobs, scored=self.scored_before + c['done'],
+                 scored_this_start=c['done'], scored_before=self.scored_before, failed=c['failed'],
+                 skipped=c['skipped'] - self.scored_before, running=sum(self.running.values()), left=left,
+                 by_frame=frames, started=time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime(self.t_start)),
+                 last_update=time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime(now)),
+                 free_gb=round(free_gb(self.a.problems), 1), rate_runs_per_h=None if rate is None else round(rate, 1),
+                 eta_h=None if eta_h is None else round(eta_h, 2),
+                 eta=None if eta_h is None else time.strftime('%Y-%m-%dT%H:%M', time.localtime(now + 3600 * eta_h)),
+                 stop=self.stop, making_stop=self.make_stop)
+        path = os.path.join(self.root, 'progress.json')
+        with open(path + '.tmp', 'w') as fh:
+            json.dump(p, fh, indent=1)
+        os.replace(path + '.tmp', path)
 
     def run_generating(self, jobs):
         a = self.a
@@ -462,14 +510,24 @@ class Batch:
         self.order_s = mk.order_with_members(list(by))
         self.dependents = {s: [d for d in self.order_s if tm.member_of(d) == s] for s in self.order_s}
         self.unstarted, self.running, self.state, self.needed = {}, {}, {}, {}
+        self.t_start, self.n_jobs, self.scored_before = time.time(), len(jobs), 0
+        self.by_frame = {}
         for s in self.order_s:
             self.unstarted[s] = []
             for j in by.get(s, []):
+                k = self.by_frame.setdefault(system_of(s), dict(jobs=0, scored_before=0, done=0, failed=0, skipped=0))
+                k['jobs'] += 1
                 if os.path.exists(os.path.join(self.root, s, j['case_id'], 'card.json')):
                     self.count('skipped'); self.log(f"skipped {j['case_id']}: already scored")
+                    self.scored_before += 1
+                    k['scored_before'] += 1
                 else:
                     self.unstarted[s].append(j)
             self.running[s], self.state[s] = 0, 'waiting'
+            folder = os.path.join(a.problems, s)
+            if os.path.isdir(folder):              # left by an earlier start that did not end: made again if needed
+                shutil.rmtree(folder)
+                self.log(f'removed {s}: left from an earlier start')
         for s in reversed(self.order_s):
             self.needed[s] = bool(self.unstarted[s]) or any(self.needed[d] for d in self.dependents[s])
         self.active = 0
@@ -479,13 +537,17 @@ class Batch:
                           f"{','.join(sorted(self.big)) or 'no system'} at once, code {self.code[:16]}, "
                           f"runner {self.runner_sha[:16]}\n")
         os.makedirs(a.problems, exist_ok=True)
+        self.write_progress()
         cond = threading.Condition()
         with ThreadPoolExecutor(max_workers=a.workers) as ex:
             for f in [ex.submit(self.gen_worker, cond) for _ in range(a.workers)]:
                 f.result()
         for s in self.order_s:                     # never made: the batch stopped first
             for j in self.unstarted[s]:
-                self.count('skipped'); self.log(f"skipped {j['case_id']}: {self.stop or 'not made'}")
+                self.count('skipped'); self.tally(j, 'skipped')
+                self.log(f"skipped {j['case_id']}: {self.stop or self.make_stop or 'not made'}")
+            self.unstarted[s] = []
+        self.write_progress(final=True)
         self.log(f'problems on disk at most {self.problem_bytes_peak / 1e9:.3f} GB; left '
                  f'{sorted(s for s in self.order_s if os.path.isdir(os.path.join(a.problems, s)))}')
         return self.end_line()
@@ -536,6 +598,7 @@ def main(argv=None):
     ap.add_argument('--kinds', default=None)
     ap.add_argument('--refs', default=None)
     ap.add_argument('--min-free-gb', type=float, default=50.0)
+    ap.add_argument('--min-free-make-gb', type=float, default=None)
     ap.add_argument('--job-timeout', type=float, default=7200.0)
     ap.add_argument('--big-systems', default=','.join(BIG_SYSTEMS))
     ap.add_argument('--big-at-once', type=int, default=BIG_AT_ONCE)
@@ -549,6 +612,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     a.big_at_once = max(1, a.big_at_once)
     a.resident = max(1, a.resident)
+    a.min_free_make_gb = a.min_free_gb if a.min_free_make_gb is None else max(a.min_free_make_gb, a.min_free_gb)
     a.workers = default_workers() if a.workers is None else max(1, min(a.workers, MAX_WORKERS))
     a.problems, a.out, a.runner, a.cases = (os.path.abspath(x) for x in (a.problems, a.out, a.runner, a.cases))
     if a.random:

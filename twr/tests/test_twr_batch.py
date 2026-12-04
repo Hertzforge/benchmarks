@@ -120,6 +120,17 @@ def test_each_structure_is_made_run_and_deleted_and_a_member_kept_until_its_depe
     peak = max(float(ln.split('problems on disk ')[1].split()[0]) for ln in made)
     one = max(float(ln.split('problems on disk ')[1].split()[0]) for ln in made[:1])
     assert peak < 2.5 * one                                                     # never more than the two at once
+    p = json.load(open(tmp_path / 'runs' / 'g' / 'progress.json'))
+    assert p['final'] and p['jobs'] == 2 and p['scored'] == 2 and p['scored_this_start'] == 2
+    assert p['failed'] == 0 and p['running'] == 0 and p['left'] == 0 and p['skipped'] == 0
+    assert p['by_frame'] == {'3x2': dict(jobs=2, scored_before=0, done=2, failed=0, skipped=0, running=0, left=0)}
+    assert p['rate_runs_per_h'] > 0 and p['eta_h'] == 0 and p['free_gb'] > 0
+    # started again: nothing runs, nothing is made, the progress counts the runs scored before
+    _, _, log2 = generating(tmp_path, [('m', 'matrix'), ('l', 'matrix')], '--workers', '2', '--resident', '1')
+    assert log2[-1] == 'BATCH END g: 0 done, 0 failed, 2 skipped'
+    assert not any(ln.startswith('made ') for ln in log2[len(log):])
+    p = json.load(open(tmp_path / 'runs' / 'g' / 'progress.json'))
+    assert p['scored'] == 2 and p['scored_before'] == 2 and p['scored_this_start'] == 0 and p['left'] == 0
 
 
 def test_a_member_with_no_jobs_is_made_for_its_dependent_and_then_deleted(tmp_path):
@@ -130,12 +141,42 @@ def test_a_member_with_no_jobs_is_made_for_its_dependent_and_then_deleted(tmp_pa
     assert os.listdir(tmp_path / 'work') == []
 
 
+def test_the_making_line_stops_the_making_and_a_folder_left_before_is_removed(tmp_path):
+    left = tmp_path / 'work' / 'frame-3x2-realistic_s00'
+    left.mkdir(parents=True)
+    (left / 'problem.json').write_text('{}')                                    # an earlier start's, half made
+    member, linear, log = generating(tmp_path, [('m', 'matrix'), ('l', 'matrix')], '--min-free-make-gb', '1e9')
+    assert member == 'frame-3x2-realistic_s00'
+    assert log[-1] == 'BATCH END g: 0 done, 0 failed, 2 skipped'
+    assert f'removed {member}: left from an earlier start' in log
+    assert any(ln.startswith('MAKING STOP g: free disk') for ln in log)
+    assert not any(ln.startswith('BATCH STOP') or ln.startswith('made ') for ln in log)
+    assert os.listdir(tmp_path / 'work') == []
+    p = json.load(open(tmp_path / 'runs' / 'g' / 'progress.json'))
+    assert p['skipped'] == 2 and p['left'] == 0 and p['making_stop'].startswith('free disk')
+
+
 def test_the_disk_guard_stops_the_making(tmp_path):
     member, linear, log = generating(tmp_path, [('m', 'matrix'), ('l', 'matrix')], '--min-free-gb', '1e9')
     assert log[-1] == 'BATCH END g: 0 done, 0 failed, 2 skipped'
     assert any(ln.startswith('BATCH STOP g: free disk') for ln in log)
     assert not any(ln.startswith('made ') for ln in log)
     assert os.listdir(tmp_path / 'work') == []
+
+
+
+def test_the_agent_wrapper_writes_a_valid_plist_and_the_batch_command(tmp_path):
+    env = dict(os.environ, TWR_AGENT_DRY='1', PYTHON='/opt/py/bin/python')
+    q = subprocess.run(['sh', os.path.join(TWR, 'start_agent.sh'), 'hf.twr.t', str(tmp_path / 'ld'), '--',
+                        '--name', 'study', '--out', str(tmp_path / 'runs dir')], capture_output=True, text=True,
+                       env=env)
+    assert q.returncode == 0 and 'not started' in q.stdout, q.stderr
+    w = (tmp_path / 'ld' / 'hf.twr.t.sh').read_text().splitlines()
+    assert w[-1] == (f"exec '/opt/py/bin/python' -B '{TWR}/batch.py' '--name' 'study' '--out' "
+                     f"'{tmp_path / 'runs dir'}'")
+    pl = (tmp_path / 'ld' / 'hf.twr.t.plist').read_text()
+    assert '<string>hf.twr.t</string>' in pl and str(tmp_path / 'ld' / 'hf.twr.t.out') in pl
+    assert subprocess.run(['plutil', '-lint', str(tmp_path / 'ld' / 'hf.twr.t.plist')]).returncode == 0
 
 
 if __name__ == '__main__':
