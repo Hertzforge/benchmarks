@@ -106,15 +106,89 @@ def test_a_structure_whose_hash_differs_is_refused(tmp_path):
         tm.load(str(tmp_path / name))
 
 
+def _at_rest(x, fraction=1e-3):
+    """The engine's rest check, written out apart from the suite's: per row, |first| and |last| <= fraction * peak."""
+    x = np.atleast_2d(x)
+    peak = np.max(np.abs(x), axis=1)
+    return bool(np.all(np.abs(x[:, 0]) <= fraction * peak) and np.all(np.abs(x[:, -1]) <= fraction * peak))
+
+
+def test_the_rest_window_is_the_engines_taper():
+    w = tm.rest_window()
+    assert w.shape == (tm.N,) and w[0] == 0.0 and w[-1] == 0.0
+    assert np.all(w[tm.PAD_PRE // 2:tm.N - tm.PAD_POST // 2] == 1.0)
+    assert np.all(np.diff(w[:tm.PAD_PRE // 2 + 1]) > 0) and np.all(np.diff(w[tm.N - tm.PAD_POST // 2 - 1:]) < 0)
+    u, t = tm.PAD_PRE // 2, tm.PAD_POST // 2
+    assert w[u // 2] == 0.5 * (1 - np.cos(np.pi * (u // 2) / u))
+    assert w[tm.N - t + t // 2 - 1] == 0.5 * (1 + np.cos(np.pi * (t // 2) / t))
+    assert tm.REST_END_FRACTION == 1e-3
+
+
+def test_the_rest_check_refuses_what_does_not_end_at_rest():
+    x = np.sin(np.linspace(0, 20, 1000))[None, :] + 0.0
+    x[0, 0] = 0.0
+    x[0, -1] = 2e-3 * np.max(np.abs(x))
+    assert not tm.ends_at_rest(x)[0] and not _at_rest(x)
+    x[0, -1] = 0.5e-3 * np.max(np.abs(x))
+    assert tm.ends_at_rest(x)[0] and _at_rest(x)
+
+
+def test_to_rest_is_the_window_times_the_untapered_reference(tmp_path):
+    """The taper is the only change: inside the window's flat part the tapered reference is the untapered one to the
+    last bit, and everywhere it is the untapered one times the window to the last bit."""
+    name = tiny.write_random_problem(str(tmp_path), 'realistic')
+    bench = tm.load(str(tmp_path / name))
+    d = tm.make(bench, 'stationary', 'field')
+    r = tm.to_rest(d)
+    w = tm.rest_window()
+    flat = w == 1.0
+    for k in ('R', 'R_held_out', 'R_reach'):
+        assert np.array_equal(r[k], d[k] * w), k
+        assert np.array_equal(r[k][:, flat], d[k][:, flat]), k
+        assert np.all(tm.ends_at_rest(r[k])) and _at_rest(r[k]), k
+    assert not _at_rest(d['R_reach'])                       # untapered, the reachable reference leaks into the rests
+    assert r['info']['rms_per_control'] == tm.lm_rms(r['R']).tolist()
+    assert 0 < r['info']['at_rest']['changed_pct_max']['R_reach'] < 5
+
+
+def test_every_file_of_a_generated_problem_is_at_rest(tiny_problem):
+    out, name = tiny_problem
+    checked = _files_at_rest(os.path.join(out, name))
+    assert checked == 2 * 3                                 # 2 references x (reference, held-out, reachable)
+
+
+def _files_at_rest(folder):
+    meta = json.load(open(os.path.join(folder, 'problem.json')))
+    checked = 0
+    for key, r in meta['references'].items():
+        rec = json.load(open(os.path.join(folder, r['file'])))
+        for mine in ('reference', 'held_out', 'reachable'):
+            f = rec['files'][mine]
+            x = np.fromfile(os.path.join(folder, f['file']), '<f8').reshape(f['shape'])
+            assert _at_rest(x), (folder, key, mine)
+            checked += 1
+    return checked
+
+
 # ------------------------------------------------------------------------------------------------ with the set's data
 PROBLEMS = os.environ.get('TWR_PROBLEMS')            # a folder of generated MIMO TWR problems
 TESTBED_CACHE = os.environ.get('MTWR_TESTBED_CACHE')  # the research testbed's cached references (suite/*.npz)
+RANDOM = os.environ.get('TWR_RANDOM')                # the Random suite's problems, the structures' source
+
+
+@pytest.mark.skipif(not PROBLEMS, reason='needs TWR_PROBLEMS')
+def test_every_file_of_the_generated_problems_is_at_rest():
+    folders = sorted(os.path.dirname(p) for p in glob.glob(os.path.join(PROBLEMS, '*', 'problem.json')))
+    assert folders and sum(_files_at_rest(f) for f in folders) > 0
 
 
 @pytest.mark.skipif(not (PROBLEMS and TESTBED_CACHE), reason='needs TWR_PROBLEMS and MTWR_TESTBED_CACHE')
 def test_references_equal_the_testbeds_bit_for_bit():
     """Every reference of every generated problem the testbed's cache also holds: R, the held-out reference and the
-    reachable reference, equal to the last bit."""
+    reachable reference, before the taper equal to the testbed's to the last bit (on the frames the taper leaves
+    alone, the file itself; on all frames, the file is the testbed's times the rest window to the last bit)."""
+    w = tm.rest_window()
+    flat = w == 1.0
     compared = 0
     for pj in sorted(glob.glob(os.path.join(PROBLEMS, '*', 'problem.json'))):
         meta = json.load(open(pj))
@@ -129,6 +203,30 @@ def test_references_equal_the_testbeds_bit_for_bit():
             for mine, theirs in (('reference', 'R'), ('held_out', 'R_held_out'), ('reachable', 'R_reach')):
                 f = rec['files'][mine]
                 x = np.fromfile(os.path.join(folder, f['file']), '<f8').reshape(f['shape'])
-                assert np.array_equal(x, z[theirs]), (name, key, mine)
+                assert np.array_equal(x[:, flat], z[theirs][:, flat]), (name, key, mine)
+                assert np.array_equal(x, z[theirs] * w), (name, key, mine)
             compared += 1
     assert compared > 0
+
+
+@pytest.mark.skipif(not (PROBLEMS and TESTBED_CACHE and RANDOM),
+                    reason='needs TWR_PROBLEMS, MTWR_TESTBED_CACHE and TWR_RANDOM')
+def test_an_untapered_reference_equals_the_testbeds_bit_for_bit():
+    """One reference made again before the taper, on every frame, equal to the testbed's to the last bit: the first
+    generated problem sized on its own (no member) that the cache holds, its first reference."""
+    for pj in sorted(glob.glob(os.path.join(PROBLEMS, '*', 'problem.json'))):
+        meta = json.load(open(pj))
+        name = os.path.basename(os.path.dirname(pj))
+        if tm.member_of(name) is not None:
+            continue
+        for key in meta['references']:
+            hits = glob.glob(os.path.join(TESTBED_CACHE, f"{name}_{key}_{meta['structure']['sha256'][:12]}_*.npz"))
+            if not hits:
+                continue
+            kind, ref = key.rsplit('_', 1)
+            d = tm.make(tm.load(os.path.join(RANDOM, name)), kind, ref)
+            z = np.load(hits[0], allow_pickle=True)
+            for k in ('R', 'R_held_out', 'R_reach'):
+                assert np.array_equal(d[k], z[k]), (name, key, k)
+            return
+    pytest.fail('no generated problem sized on its own is in the cache')

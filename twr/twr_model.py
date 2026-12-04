@@ -354,6 +354,53 @@ def least_squares_drive(bench, R, fs=FS, band=BAND):
     return np.fft.irfft(D, nr, axis=1)
 
 
+# ---------------------------------------------------------------------------------------------- at rest
+REST_END_FRACTION = 1e-3                   # the engine's rest check: first and last sample at most this of the peak
+
+
+def rest_window(frames=N, pad_pre=PAD_PRE, pad_post=PAD_POST):
+    """The engine's own taper of a drive to rest, applied to the references: the outer half of the rest before the
+    section rises from 0 at the first frame on a raised cosine, and the outer half of the rest after it falls to 0 at
+    the last frame; 1 everywhere else (the section and the inner halves of the rests are untouched)."""
+    w = np.ones(frames)
+    u = pad_pre // 2
+    w[:u] = 0.5 * (1 - np.cos(np.pi * np.arange(u) / u))
+    t = pad_post // 2
+    w[frames - t:] = 0.5 * (1 + np.cos(np.pi * np.arange(1, t + 1) / t))
+    return w
+
+
+def ends_at_rest(x, fraction=REST_END_FRACTION):
+    """Per row: the first and the last sample at most `fraction` of the row's largest magnitude (the engine's check
+    on a reference column)."""
+    x = np.atleast_2d(x)
+    bound = fraction * np.max(np.abs(x), axis=1)
+    return (np.abs(x[:, 0]) <= bound) & (np.abs(x[:, -1]) <= bound)
+
+
+def to_rest(d):
+    """A reference made by `make` brought to rest: the reference, its held-out reference and its reachable reference
+    each times `rest_window`, the readings of `info` that depend on them taken again on the tapered arrays, and how
+    much the taper changed each (percent of the untapered rms about the mean, the largest over the channels)."""
+    w = rest_window(d['R'].shape[1])
+    out = dict(d)
+    changed = {}
+    for k in ('R', 'R_held_out', 'R_reach'):
+        out[k] = d[k] * w
+        b = lm_rms(d[k])
+        changed[k] = float(np.max(100 * lm_rms(d[k] - out[k]) / np.where(b > 0, b, 1.0))) if d[k].size else 0.0
+    R, Rr = out['R'], out['R_reach']
+    base = lm_rms(R)
+    un = 100 * lm_rms(R - Rr) / np.where(base > 0, base, 1.0)
+    out['info'] = dict(d['info'], rms_mean=float(np.mean(base)), rms_per_control=base.tolist(),
+                       peak_over_rms_max=float(np.max(np.max(np.abs(R), axis=1) / base)),
+                       unreachable_pct=un.tolist(), unreachable_pct_max=float(un.max()),
+                       unreachable_pct_rms=float(100 * np.sqrt(np.sum(lm_rms(R - Rr) ** 2) / np.sum(base ** 2))),
+                       at_rest=dict(rule='rest_window: raised cosines over the outer half of each rest',
+                                    end_fraction=REST_END_FRACTION, changed_pct_max=changed))
+    return out
+
+
 # ---------------------------------------------------------------------------------------------- one reference
 def make(bench, kind, ref_kind, fs=FS, step=None, member=None):
     """One reference: dict with R (n, N), R_held_out (h, N), R_reach (n, N), ideal (m, N) or None, info.

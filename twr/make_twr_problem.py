@@ -10,7 +10,8 @@ suite. What is new: the references (three record kinds by two reference kinds), 
 and the yardstick drives kept for scoring. FORMAT_TWR.md describes every file and field.
 
 A structure whose full level is another's (a linear structure takes its realistic member's scale, a single-effect
-variant its two-effect member's: `twr_model.member_of`) has that member made first when it is not in the list.
+variant its two-effect member's: `twr_model.member_of`) has that member made first when it is not in the list;
+a member not in the list that --out already holds is not made again, its scales are read from its problem.json.
 
 Checks at generation (a refusal stops the problem, the log says so, and the generation ends with a count): the
 structure matches its Random record; every mode's highest reachable frequency is under FS / 2 (the simulator's
@@ -93,9 +94,12 @@ def make(random_root, out_root, sid, kinds, refs, member_scales=None, held_back=
                 d = make_with_scale(bench, kind, ref, member_scales[(kind, ref)], member)
             else:
                 d = tm.make(bench, kind, ref)
+            d = tm.to_rest(d)
             for k in ('R', 'R_held_out', 'R_reach'):
                 if not np.all(np.isfinite(d[k])):
                     raise tm.Refused(f'{sid} {key}: {k} is not finite')
+                if d[k].size and not np.all(tm.ends_at_rest(d[k])):
+                    raise tm.Refused(f'{sid} {key}: {k} does not start and end at rest')
             yard = d['ideal'] if d['ideal'] is not None else tm.least_squares_drive(bench, d['R'])
             if not np.all(np.isfinite(yard)) or not np.max(np.abs(yard)) > 0:
                 raise tm.Refused(f'{sid} {key}: the yardstick drive is not finite and positive')
@@ -229,9 +233,17 @@ def main(argv=None):
     sids = order_with_members(a.structures.split(','))
     os.makedirs(a.out, exist_ok=True)
     log = open(a.log, 'a', buffering=1) if a.log else sys.stdout
-    scales, made, refused = {}, 0, 0
+    scales, made, refused, read = {}, 0, 0, 0
+    asked = set(a.structures.split(','))
     for sid in sids:
         t0 = time.time()
+        old = os.path.join(a.out, sid, 'problem.json')
+        if sid not in asked and os.path.exists(old):      # a member made before: its scales are read, not made again
+            meta = json.load(open(old))
+            scales[sid] = {tuple(k.split('_')): v['scale'] for k, v in meta['references'].items()}
+            read += 1
+            log.write(f'read {sid}: made before; its scales are taken from it\n')
+            continue
         try:
             mem = tm.member_of(sid)
             ms = None
@@ -247,7 +259,7 @@ def main(argv=None):
         except tm.Refused as ex:
             refused += 1
             log.write(f'REFUSED {sid}: {ex}\n')
-    log.write(f'GENERATION END: {made} made, {refused} refused, of {len(sids)}\n')
+    log.write(f'GENERATION END: {made} made, {refused} refused, of {len(sids) - read}\n')
     return 0 if refused == 0 else 1
 
 

@@ -17,10 +17,10 @@ Code, all in `twr/`:
 | `twr_scorer.py` | The scorer: several readings, never one verdict |
 | `plan.py` | The matrix: structures, record kinds, reference kinds, laws, jobs |
 | `record_jobs.py` | The study's and the audit's job sets, with their case files |
-| `batch.py` | Runs a job set through a runner and the scorer, at most 9 processes |
+| `batch.py` | Runs a job set through a runner and the scorer, at most 9 processes; can make the problems as it goes |
 | `pilot.py` | Clock time and disk of a batch, by law, frame and tier, and the projection of a matrix from it |
 | `pyloop/` | The Python loop: the five built-in laws restated, run on the same cases, writing the same run format |
-| `agree/` | The agreement set (the runner and the Python loop on the same 30 cases) and its comparison |
+| `agree/` | The agreement set (the runner and the Python loop on the same 60 cases) and its comparison |
 | `publication_check.py` | Every generated or shipped file: no avoided word, no local path, no listed name |
 | `tests/` | `python -m pytest twr/tests`; set `TWR_PROBLEMS` and `MTWR_TESTBED_CACHE` for the bit-identity test |
 
@@ -89,6 +89,26 @@ small-signal response at the controls (`reference_model.discrete_frf` at amplitu
 delays and the equalized step included). H+ is the Moore-Penrose inverse, unweighted and without
 regularization. Outside the band the reachable reference is zero. The unreachable part is R minus
 that, given per control in percent of the control's rms about the mean.
+
+### At Rest
+
+The engine refuses a reference column whose first or last sample is over 1e-3 of the column's
+peak. The response still rings at the record's end, and the reachable reference also leaks into
+the rest before the section. So the problem maker brings every reference, held-out reference and
+reachable reference to rest with the engine's own drive taper (`twr_model.rest_window`):
+
+- Over the first 256 frames (the outer half of the 512 frames of rest), the record is multiplied
+  by a raised cosine that rises from 0 at the first frame: 0.5 (1 - cos(pi k / 256)), k = 0 to 255.
+- Over the last 768 frames (the outer half of the 1,536 frames after the section), it is
+  multiplied by a raised cosine that falls to 0 at the last frame: 0.5 (1 + cos(pi k / 768)),
+  k = 1 to 768.
+- Every other frame, the section included, is left as it is.
+
+The taper is applied after the reachable reference is computed from the untapered reference, and
+the reference's readings (rms per control, unreachable part) are taken on the tapered arrays.
+`info.at_rest` in the reference's record gives the rule, the end fraction and the largest change
+the taper made to any channel, in percent of the untapered rms. The ideal drive is not tapered.
+Problem folders run on the engine as they are.
 
 A Field case names the reachable reference as `judge_reference`, so every error of a Field run
 is judged against it. The error against the reference itself is reported beside it. An Own case
@@ -233,8 +253,26 @@ The audit sets are the same three on the held-back structures (seeds 110 to 119;
 from 120). They are made by their own generation, with the held-back flag. The tuning seeds
 (30, 31, 40, 41) are never scored.
 
-The agreement set is 30 cases: every law, record kind and reference kind once, spread over the
-check structures. It is run by the runner and by the Python loop. The tolerance is fixed before
+### Running a Set
+
+`batch.py` runs a job set. Its defaults keep a set from loading the machine past half its cores:
+
+- Every process it starts (runner, scorer, problem maker) runs under `nice -n 10`, with
+  `RAYON_NUM_THREADS`, `OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS`, `MKL_NUM_THREADS`,
+  `VECLIB_MAXIMUM_THREADS` and `NUMBA_NUM_THREADS` set to 1.
+- The workers default to half of `sysctl -n hw.ncpu`, and are never more than 9.
+- Before each process starts, the machine's CPU use is read as `ps -A -o %cpu` summed over every
+  process. While it is over half the cores, nothing starts.
+- No job starts while the free disk is under the stated line.
+
+Given the Random suite's problems (`--random`), the batch makes each structure's problem as it
+goes, runs that structure's jobs, then deletes the problem folder. A member is kept until the
+structures that take their scale from it are made. At most two structures with jobs left are on
+disk at once (`--resident`). The disk a study needs is then a few problem folders and the run
+folders, not the whole set of problems at once.
+
+The agreement set is 60 cases: every combination of law, record kind and reference kind twice, on
+two different check structures, spread over them. It is run by the runner and by the Python loop. The tolerance is fixed before
 any run:
 
 - the same outcome class on at least 95 percent of the cases;
@@ -272,13 +310,6 @@ These still differ, with no setting to match:
 - The engine's law-call time budget and its drive taper at the record's ends.
 - The engine's other station checks: input overload, response loss and alignment.
 
-## 9a. References and the Engine's Rest Check
-
-The engine refuses a reference column whose first or last sample is over 1e-3 of the column's
-peak. The suite's references are the structure's response, which still rings at the record's end
-after the 1,536 frames that follow the section, so most of them are refused on that rule. In this
-draft the references do not end at rest, and the shipped runner cannot run most cases.
-
 Exit status follows the runner's: 0 when the run reached the end of its ladder, 1 when it ended
 any other way, and 2 when the case was refused.
 
@@ -290,11 +321,14 @@ Any one of these failing is a refusal, which stops the problem. The log's last l
 - Every mode's highest reachable frequency is under the Nyquist frequency.
 - The full-level forcing, and the same forcing 6 dB higher, play to finite responses.
 - The references and the yardstick drive are finite.
+- Every reference, held-out reference and reachable reference starts and ends at rest: its first
+  and last sample at most 1e-3 of its peak, per channel.
 - A held-back structure is refused unless the held-back flag is given.
 
-The construction is the research testbed's, moved here with its numbers unchanged. The
-references are the same to the last bit, which the tests check where the testbed's references
-are present.
+The construction is the research testbed's, moved here with its numbers unchanged. Before the
+taper, the references are the same to the last bit. Where the testbed's references are present,
+the tests check that each file equals the testbed's reference times the rest window to the last
+bit, and that one reference made again without the taper equals the testbed's on every frame.
 
 ## 11. Choices
 

@@ -1,0 +1,142 @@
+"""The batch's defaults that keep a study from running the machine hot (one thread per process, nice, half the cores,
+the start guard on the machine's CPU use), and the batch that makes its problems as it goes, one structure at a time,
+on two tiny structures (a member and the linear structure that takes its scale)."""
+import json
+import os
+import subprocess
+import sys
+import types
+
+import pytest
+
+import batch
+import tiny
+
+TWR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+FAKE_RUNNER = '''import json, os, sys
+rd = sys.argv[sys.argv.index('--out') + 1]
+os.makedirs(rd, exist_ok=True)
+env = {k: os.environ.get(k) for k in %r}
+json.dump(dict(env=env, nice=os.getpriority(os.PRIO_PROCESS, 0)), open(os.path.join(rd, 'seen.json'), 'w'))
+sys.exit(2)
+''' % (batch.THREAD_VARS,)
+
+
+def fake_batch(tmp_path, **kw):
+    runner = tmp_path / 'runner.py'
+    runner.write_text(FAKE_RUNNER)
+    cases = tmp_path / 'cases'
+    cases.mkdir(exist_ok=True)
+    (cases / 'c1.json').write_text('{}')
+    a = dict(out=str(tmp_path / 'runs'), name='b', runner=str(runner), cases=str(cases), problems=str(tmp_path),
+             big_systems='', big_at_once=1, min_free_gb=0.0, job_timeout=60.0, nice=10, cpu_share=0.5,
+             cpu_poll=0.01, workers=1)
+    a.update(kw)
+    return batch.Batch(types.SimpleNamespace(**a))
+
+
+def test_every_run_starts_with_one_thread_per_library_under_nice_10(tmp_path, monkeypatch):
+    for k in batch.THREAD_VARS:
+        monkeypatch.setenv(k, '7')                         # the caller's settings are overridden
+    b = fake_batch(tmp_path)
+    b.cpu_now = lambda: 0.0
+    b.job(dict(problem='p', case_id='c1'))
+    seen = json.load(open(tmp_path / 'runs' / 'b' / 'p' / 'c1' / 'seen.json'))
+    assert seen['env'] == {k: '1' for k in batch.THREAD_VARS}
+    assert seen['nice'] == min(20, os.getpriority(os.PRIO_PROCESS, 0) + 10)
+    assert set(batch.THREAD_VARS) == {'RAYON_NUM_THREADS', 'OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS',
+                                      'MKL_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS', 'NUMBA_NUM_THREADS'}
+    assert batch.run_env({'OMP_NUM_THREADS': '8', 'X': 'y'}) == dict({k: '1' for k in batch.THREAD_VARS}, X='y')
+
+
+def test_workers_default_to_half_the_cores_and_at_most_nine():
+    assert batch.default_workers(18) == 9 and batch.default_workers(8) == 4 and batch.default_workers(1) == 1
+    assert batch.default_workers(64) == 9
+    n = int(subprocess.run(['sysctl', '-n', 'hw.ncpu'], capture_output=True, text=True).stdout)
+    assert batch.cores() == n and batch.default_workers() == min(9, n // 2)
+    assert batch.CPU_SHARE == 0.5 and batch.DEFAULT_NICE == 10
+
+
+def test_no_run_starts_while_the_machine_is_over_half_its_cores(tmp_path):
+    b = fake_batch(tmp_path)
+    b.n_cores = 4                                          # the line is 2 cores
+    seen = tmp_path / 'runs' / 'b' / 'p' / 'c1' / 'seen.json'
+    readings = iter([3.5, 2.01, 2.0])
+    calls = []
+
+    def now():
+        calls.append(seen.exists())
+        return next(readings)
+    b.cpu_now = now
+    b.job(dict(problem='p', case_id='c1'))
+    assert calls == [False, False, False]                  # read three times, and the runner had not started
+    assert seen.exists() and b.cpu_waits == 1
+    log = open(tmp_path / 'runs' / 'b' / 'batch.log').read()
+    assert 'waiting: machine CPU use 3.50 cores, over 2' in log and 'starting again: machine CPU use 2.00' in log
+
+
+def test_the_machines_cpu_use_is_read_from_every_process():
+    got = batch.machine_cpu_cores()
+    assert isinstance(got, float) and 0.0 <= got <= 2 * batch.cores()
+    out = subprocess.run(['ps', '-A', '-o', '%cpu='], capture_output=True, text=True).stdout.split()
+    assert len(out) > 10                                   # every process, not this one alone
+
+
+# ------------------------------------------------------------------------------- made as it goes, one at a time
+def generating(tmp_path, jobs, *extra):
+    random = tmp_path / 'random'
+    member = tiny.write_random_problem(str(random), 'realistic')
+    linear = tiny.write_random_problem(str(random), 'none')
+    jf = tmp_path / 'jobs.json'
+    jf.write_text(json.dumps([dict(problem={'m': member, 'l': linear}[p], kind='stationary', ref='own', law=law,
+                                   guard='widened') for p, law in jobs]))
+    cmd = [sys.executable, os.path.join(TWR, 'batch.py'), '--problems', str(tmp_path / 'work'), '--out',
+           str(tmp_path / 'runs'), '--name', 'g', '--runner', os.path.join(TWR, 'pyloop', 'run_case.py'), '--cases',
+           str(tmp_path / 'cases'), '--jobs', str(jf), '--random', str(random), '--gen-kinds', 'stationary',
+           '--gen-refs', 'own', '--nice', '0', '--min-free-gb', '0'] + list(extra)
+    q = subprocess.run(cmd, capture_output=True, text=True)
+    assert q.returncode == 0, q.stderr
+    log = [ln.split(' ', 1)[1] for ln in open(tmp_path / 'runs' / 'g' / 'batch.log').read().splitlines()]
+    return member, linear, log
+
+
+def at(log, start):
+    return next(i for i, ln in enumerate(log) if ln.startswith(start))
+
+
+def test_each_structure_is_made_run_and_deleted_and_a_member_kept_until_its_dependent_is_made(tmp_path):
+    member, linear, log = generating(tmp_path, [('m', 'matrix'), ('l', 'matrix')], '--workers', '2',
+                                     '--resident', '1')
+    assert log[-1] == 'BATCH END g: 2 done, 0 failed, 0 skipped'
+    assert at(log, f'made {member}') < at(log, f'ran {member}__') < at(log, f'made {linear}')
+    assert at(log, f'made {linear}') < at(log, f'deleted {member}')             # kept until its dependent is made
+    assert at(log, f'ran {linear}__') < at(log, f'deleted {linear}')
+    assert os.listdir(tmp_path / 'work') == []                                 # nothing left
+    for s in (member, linear):
+        d = tmp_path / 'runs' / 'g' / s
+        assert len(os.listdir(d)) == 1 and (d / os.listdir(d)[0] / 'card.json').exists()
+    made = [ln for ln in log if ln.startswith('made ')]
+    peak = max(float(ln.split('problems on disk ')[1].split()[0]) for ln in made)
+    one = max(float(ln.split('problems on disk ')[1].split()[0]) for ln in made[:1])
+    assert peak < 2.5 * one                                                     # never more than the two at once
+
+
+def test_a_member_with_no_jobs_is_made_for_its_dependent_and_then_deleted(tmp_path):
+    member, linear, log = generating(tmp_path, [('l', 'matrix'), ('l', 'gradient')], '--workers', '2')
+    assert log[-1] == 'BATCH END g: 2 done, 0 failed, 0 skipped'
+    assert at(log, f'made {member}') < at(log, f'made {linear}') < at(log, f'deleted {member}')
+    assert not any(ln.startswith(f'ran {member}') for ln in log)
+    assert os.listdir(tmp_path / 'work') == []
+
+
+def test_the_disk_guard_stops_the_making(tmp_path):
+    member, linear, log = generating(tmp_path, [('m', 'matrix'), ('l', 'matrix')], '--min-free-gb', '1e9')
+    assert log[-1] == 'BATCH END g: 0 done, 0 failed, 2 skipped'
+    assert any(ln.startswith('BATCH STOP g: free disk') for ln in log)
+    assert not any(ln.startswith('made ') for ln in log)
+    assert os.listdir(tmp_path / 'work') == []
+
+
+if __name__ == '__main__':
+    sys.exit(pytest.main([__file__]))
