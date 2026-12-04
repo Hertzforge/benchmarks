@@ -7,7 +7,7 @@ runner writes (the runner's FORMAT_RUN.md), so one scorer reads both producers.
 What this producer writes: every key the format marks common; of the engine's keys, `plays[k].kind` and
 `plays[k].passed`, and its own `identification` and `prediction` (the Python loop's, not the engine's, named by
 `identification.kind`), and with `--record` the run file's `record/` (the last play's time histories, as the runner
-writes them; the held-out gauges stepped without noise). The engine's keys it cannot know are null.
+writes them). The engine's keys it cannot know are null.
 
 How the case maps onto the loop (`harness.run`):
 - the ladder, its plays a rung and the rung rule (`when_settled` is the loop's `stall`, `on_pass` its `pass`); a lower
@@ -15,8 +15,17 @@ How the case maps onto the loop (`harness.run`):
 - the guard (`default`, `widened`) is the loop's `runner_default`, `runner_widened`; each law's own growth limits
   are its built-in defaults (`harness.LAW_LIMITS`), the tighter of the two applying;
 - `drive_gain` is the amplifier's gain; `noise.rms` and `noise.seed` the measurement noise and its seed;
-- `judge_reference`, when given, is what every error is judged against (the loop's `judge`); `held_out` and
-  `held_out_reference` give the exposure reading at the held-out gauges, stepped without noise;
+- `judge_reference`, when given, is what every error reading is against (the loop's `judge`); `held_out` and
+  `held_out_reference` give the exposure reading at the held-out gauges, which carry the measurement noise as the
+  controls do (the runner's simulator adds it to every output);
+- what the pass and the rung rule judge against is the engine's (the runner's FORMAT_RUN.md, "Where this producer
+  differs from the Python loop"): with `judge_reachable`, every control against the reachable reference of the
+  loop's own prediction; without it, a control out of reach over its gate holds the run, which under `default`
+  ends it (`held`) and under `widened` is answered `judge_reachable` for each held control (that control then
+  judged against the prediction's reachable reference, the others against the reference). The engine's first-drive
+  check is the loop's (`harness.first_drive_ratio`; 2 under `default`, 10 under `widened`): a first drive over it ends
+  the run before any play, `law_fault`. The rung rule takes the
+  engine's details: its divergence checked before the pass, and its plateau (`harness.stall_decision(engine=True)`);
 - the identification is the loop's simulated random identification at 12 dB under the reference (`--ident random`,
   the default; the first rung's level), or the exact small-signal model (`--ident small_signal`).
 
@@ -161,6 +170,8 @@ def outcome_of(out, ladder):
         return 'tripped', 'envelope'
     if end == 'drive_ceiling':
         return 'tripped', 'drive_vpk'
+    if end == 'first_drive':                    # the engine refuses the law's first drive: a law fault
+        return 'law_fault', None
     if end == 'refused':
         return ('law_fault' if plays else 'refused_by_engine'), None
     if end == 'not_finite':
@@ -228,7 +239,21 @@ def run_case(case_path, root, out_dir, ident_kind='random', record=False):
     pred = lm.predict(grid, fs, band, np.ones(bench.n), R)
     unreach = np.asarray(pred['unreachable_pct'], float)
     gate = harness.GATE
-    held = (not c['run']['judge_reachable']) and bool(np.any(unreach > 100 * gate))
+    over = unreach > 100 * gate
+    widened = c['run']['guard'] == 'widened'
+    decide = None
+    if c['run']['judge_reachable']:             # every control judged against the prediction's reachable reference
+        decide, judged_reachable = pred['reachable'], list(c['controls'])
+    elif np.any(over) and widened:              # the hold answered `judge_reachable` for each held control
+        decide = np.where(over[:, None], pred['reachable'], R)
+        judged_reachable = [x for x, o in zip(c['controls'], over) if o]
+    else:
+        judged_reachable = []
+    hold = dict(held=bool((not c['run']['judge_reachable']) and np.any(over)),
+                held_controls=[] if c['run']['judge_reachable'] else [x for x, o in zip(c['controls'], over) if o],
+                judged_reachable_controls=judged_reachable)
+    hold['hold_answered'] = hold['held'] and widened
+    held = hold['held'] and not widened
     held_out = None if not c['held_out'] else dict(rows=bench.held_out, reference=Rh)
     if held:
         out = dict(end='held', plays=[], rungs=[], end_detail='a control is out of reach over its gate')
@@ -238,8 +263,9 @@ def run_case(case_path, root, out_dir, ident_kind='random', record=False):
                           gate=gate, noise_rel=noise_rel, ladder_rule=RUNG_RULE_OF[c['run']['ladder']['rung_rule']],
                           judge=J, held_out=held_out, exposure_section=slice(s0, s0 + sn),
                           law_limits=harness.LAW_LIMITS[law_id], amp_gain=float(c['drive_gain']),
-                          rung_leave_max=RUNG_LEAVE_MAX_TOLERANCES, keep_last=record)
-    doc = run_file(c, raw, st, case, out, ladder, law_id, model, unreach, held, (r_file, r_sha), (j_file, j_sha),
+                          rung_leave_max=RUNG_LEAVE_MAX_TOLERANCES, keep_last=record, decide=decide,
+                          engine_rules=True)
+    doc = run_file(c, raw, st, case, out, ladder, law_id, model, pred, hold, held, (r_file, r_sha), (j_file, j_sha),
                    (h_file, h_sha), R, sigma, nseed, gate, record)
     with open(os.path.join(out_dir, 'run.json'), 'w') as fh:
         fh.write(json.dumps(rounded(doc), separators=(',', ':'), sort_keys=False))
@@ -259,16 +285,17 @@ def write_record(out_dir, la, controls, held_out, drives):
     files = {}
     for key, x, names in (('controls', la['controls'], controls), ('held_out', la['held_out'], held_out),
                           ('drives', la['drives'], drives)):
-        if x is None:
+        if x is None or not len(names):
             continue
         np.ascontiguousarray(x, '<f8').tofile(os.path.join(d, key + '.f8'))
-        files[key] = dict(file=key + '.f8', channels=list(names))
-    meta = dict(index=la['play'], rung_db=la['rung_db'], frames=int(la['controls'].shape[1]), files=files)
+        files[key + '.f8'] = list(names)
+    meta = dict(play=dict(index=la['play'], rung_db=la['rung_db']), frames=int(la['controls'].shape[1]), files=files,
+                layout='little-endian float64, channels x frames, row-major')
     with open(os.path.join(d, 'record.json'), 'w') as fh:
         fh.write(json.dumps(rounded(meta)))
 
 
-def run_file(c, raw, st, case, out, ladder, law_id, model, unreach, held, rf, jf, hf, R, sigma, nseed, gate, record):
+def run_file(c, raw, st, case, out, ladder, law_id, model, pred, hold, held, rf, jf, hf, R, sigma, nseed, gate, record):
     ctl, ho = c['controls'], c['held_out']
     judged = c['judge_reference'] is not None
     plays = []
@@ -293,7 +320,8 @@ def run_file(c, raw, st, case, out, ladder, law_id, model, unreach, held, rf, jf
                           worst_control=ctl[w], worst_rms_error_pct=errs[w],
                           worst_rms_error_full_pct=p.get('worst_rms_err_full_pct') if judged else None,
                           global_rms_error_pct=p['global_rms_err_pct'], drive_rms_v=p['drive_rms_v'],
-                          drive_peak_v=p['drive_peak_v'], exposure=e, passed=bool(max(errs) <= 100 * gate),
+                          drive_peak_v=p['drive_peak_v'], exposure=e,
+                          passed=bool(p.get('decided_worst_rms_err_pct', max(errs)) <= 100 * gate),
                           engine_rms_error_pct=None, limited=None, trip=None, law_call_s=None))
     if held:
         cls, guard = 'held', None
@@ -344,8 +372,12 @@ def run_file(c, raw, st, case, out, ladder, law_id, model, unreach, held, rf, jf
                                     floor=harness.EXPOSURE_FLOOR, overtest_db=harness.OVERTEST_DB),
                       engine_config=None),
         identification=ident_rec,
-        prediction=dict(unreachable_pct=unreach.tolist(), not_judged_pct=None,
-                        held=[bool(u > 100 * gate) for u in unreach] if held else None, condition=None),
+        prediction=dict(unreachable_pct=np.asarray(pred['unreachable_pct']).tolist(),
+                        not_judged_pct=np.asarray(pred['not_judged_pct']).tolist(),
+                        out_of_reach_pct=np.asarray(pred['unreachable_pct']).tolist(), **hold,
+                        condition_max=float(np.max(pred['condition'])),
+                        condition_median=float(np.median(pred['condition'][np.isfinite(pred['condition'])])),
+                        condition_lines=int(np.sum(np.isfinite(pred['condition'])))),
         outcome=outcome, plays=plays)
 
 

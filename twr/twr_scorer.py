@@ -89,8 +89,9 @@ def load_array(path, rows, frames, sha=None):
 
 
 def read_record(run_dir, run):
-    """The run's `record/`, or None. Accepts `record.json` with a `files` table (the Python loop's) or without one
-    (the channels then those of the run file)."""
+    """The run's `record/`, or None: `record.json` as the runner's FORMAT_RUN.md gives it (`play` with its `index`
+    and `rung_db`, `frames`, and `files`, each file's name to its channels), the files `controls.f8`, `held_out.f8`
+    and `drives.f8`. Each file's channels must be the run file's, in its order."""
     d = os.path.join(run_dir, 'record')
     if not os.path.isfile(os.path.join(d, 'record.json')):
         return None
@@ -98,10 +99,14 @@ def read_record(run_dir, run):
     frames = int(meta['frames'])
     s = run['structure']
     names = dict(controls=s['controls'], held_out=s['held_out'], drives=s['drives'])
-    out = dict(index=meta.get('index'), rung_db=float(meta['rung_db']))
+    play = meta['play']
+    out = dict(index=play.get('index'), rung_db=float(play['rung_db']))
+    files = meta.get('files') or {}
     for key in ('controls', 'held_out', 'drives'):
         f = os.path.join(d, key + '.f8')
         if os.path.isfile(f) and names[key]:
+            if key + '.f8' in files and list(files[key + '.f8']) != list(names[key]):
+                raise ValueError(f'{run_dir}: record/{key}.f8 holds other channels than the run file\'s')
             out[key] = np.fromfile(f, '<f8').reshape(len(names[key]), frames)
         else:
             out[key] = None
@@ -245,6 +250,16 @@ def state_of(st, D, fs):
 
 
 # ------------------------------------------------------------------------------------------------- the card
+def over_names(ex, where, names):
+    """The channels of one play's exposure over the over-test line. `overtest_<where>` is a list of names or a count
+    (a producer may write either); the names are read from the short-time readings when it is a count."""
+    v = ex.get(f'overtest_{where}')
+    if isinstance(v, list):
+        return v
+    st = ex.get(f'short_time_db_{where}')
+    return [] if not st else [n for n, x in zip(names, st) if x is not None and x > OVERTEST_DB]
+
+
 def score(run_dir, root):
     run = json.load(open(os.path.join(run_dir, 'run.json')))
     if run.get('schema') != 'mtwr-run/1':
@@ -324,8 +339,8 @@ def score(run_dir, root):
                             worst_peak_db_controls=worst_of('peak_db_controls'),
                             worst_short_time_db_held_out=worst_of('short_time_db_held_out'),
                             worst_peak_db_held_out=worst_of('peak_db_held_out'),
-                            over_test_controls=sorted({c for x in ex for c in (x.get('overtest_controls') or [])}),
-                            over_test_held_out=sorted({c for x in ex for c in (x.get('overtest_held_out') or [])}),
+                            over_test_controls=sorted({c for x in ex for c in over_names(x, 'controls', ctl)}),
+                            over_test_held_out=sorted({c for x in ex for c in over_names(x, 'held_out', ho)}),
                             worst_db=max((x['worst_db'] for x in ex if x.get('worst_db') is not None), default=None))
     # drive voltages over the yardstick's (run file)
     yard = load_array(os.path.join(pdir, rmeta['files']['yardstick_drive']['file']), len(s['drives']), N,

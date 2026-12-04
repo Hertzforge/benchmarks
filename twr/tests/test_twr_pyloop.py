@@ -64,7 +64,7 @@ def test_numbers_are_rounded_to_nine_digits_and_non_finite_is_null():
     ('completed', 0.0, ('completed', None)), ('rung_not_passed', 0.0, ('not_passed', None)),
     ('rung_not_passed', -6.0, ('rung_not_left', None)), ('diverged', -3.0, ('diverged', None)),
     ('envelope_abort', -12.0, ('tripped', 'envelope')), ('drive_ceiling', -9.0, ('tripped', 'drive_vpk')),
-    ('not_finite', 0.0, ('station_fault', None)),
+    ('not_finite', 0.0, ('station_fault', None)), ('first_drive', None, ('law_fault', None)),
 ])
 def test_the_loops_ends_map_onto_the_run_files_classes(end, top, want):
     assert rc.outcome_of(dict(end=end, plays=[dict(rung_db=top)]), [-12.0, -9.0, -6.0, -3.0, 0.0]) == want
@@ -113,7 +113,8 @@ def test_a_run_through_the_loop_writes_the_run_format_and_the_scorer_reads_its_r
     assert open(os.path.join(rd, 'run.json')).read().count('\n') == 0           # compact
     card = sc.score(rd, root)
     rec = json.load(open(os.path.join(rd, 'record', 'record.json')))
-    if rec['rung_db'] == 0.0:
+    assert rec['files']['controls.f8'] == run['structure']['controls']          # the runner's layout
+    if rec['play']['rung_db'] == 0.0:
         assert card['from_record']['taken']
         # the record's controls give the run file's own error to its nine digits
         mine = card['record_readings']['controls']['error']['rms_error_pct']
@@ -168,3 +169,62 @@ def test_the_batch_runs_the_loop_scores_and_ends_with_its_line(tiny_cases, tmp_p
     q = subprocess.run(cmd, capture_output=True, text=True)                   # continued: nothing runs again
     assert open(tmp_path / 'runs' / 'b' / 'batch.log').read().splitlines()[-1].endswith(
         'BATCH END b: 0 done, 0 failed, 2 skipped')
+
+
+# ------------------------------------------------------------------------------------------------ the engine's details
+def test_the_engines_plateau_asks_only_of_the_last_step_and_excludes_exactly_the_fraction():
+    e = [0.30, 0.20, 0.195]
+    assert harness.stall_decision(e, [False, True, False], top=False) is None            # the testbed: both steps
+    assert harness.stall_decision(e, [False, True, False], top=False, engine=True) == 'plateau'
+    g = [1.0, 0.5, 0.625]                    # a change of exactly the fraction (0.25 here, exact in binary)
+    assert harness.stall_decision(g, [False] * 3, top=False, fraction=0.25) == 'plateau'
+    assert harness.stall_decision(g, [False] * 3, top=False, fraction=0.25, engine=True) is None
+
+
+def test_divergence_is_judged_before_the_pass_under_the_engines_rules():
+    assert harness.diverging([0.04, 0.07])                                                # over 1.5 times the best
+    assert not harness.diverging([0.04, 0.05])
+    assert harness.diverging([0.04, 0.045, 0.05])                                         # two rises over 5 %
+
+
+def test_widened_has_the_runners_ceiling_in_the_cases_volts():
+    assert harness.GUARDS['runner_widened']['ceiling_v'] == 1000.0
+    assert harness.GUARDS['runner_default']['ceiling_v'] == 10.0
+
+
+def test_an_own_case_answers_a_hold_under_widened_and_ends_held_under_default(tiny_cases, tmp_path, monkeypatch):
+    root, _, _, cases = tiny_cases
+    real = rc.lm.predict
+
+    def out_of_reach(*a, **k):
+        p = real(*a, **k)
+        p['unreachable_pct'] = np.array(p['unreachable_pct'], float)
+        p['unreachable_pct'][0] = 50.0
+        return p
+    monkeypatch.setattr(rc.lm, 'predict', out_of_reach)
+    c = json.load(open(cases[0]))
+    rc.main([cases[0], '--root', root, '--out', str(tmp_path / 'w')])
+    w = json.load(open(tmp_path / 'w' / 'run.json'))
+    assert w['prediction']['held'] and w['prediction']['hold_answered']
+    assert w['prediction']['judged_reachable_controls'] == [c['controls'][0]] and w['outcome']['class'] != 'held'
+    c['run']['guard'] = 'default'
+    (tmp_path / 'd.json').write_text(json.dumps(c))
+    assert rc.main([str(tmp_path / 'd.json'), '--root', root, '--out', str(tmp_path / 'd')]) == 1
+    d = json.load(open(tmp_path / 'd' / 'run.json'))
+    assert d['outcome']['class'] == 'held' and not d['prediction']['hold_answered']
+
+
+def test_the_first_drive_check_reads_about_one_for_the_ideal_drive(tiny_problem):
+    import twr_model as tm
+    from pyloop import ident, lawmath as lm
+    root, name = tiny_problem
+    folder = os.path.join(root, name)
+    bench = tm.load(folder)
+    meta = json.load(open(os.path.join(folder, 'reference_stationary_own.json')))
+    R = np.fromfile(os.path.join(folder, meta['files']['reference']['file']), '<f8').reshape(bench.n, -1)
+    D = np.fromfile(os.path.join(folder, meta['files']['yardstick_drive']['file']), '<f8').reshape(bench.m, -1)
+    model = ident.small_signal(bench, tm.FS)
+    grid = lm.ModelGrid(model['df_hz'], model['H'], model['trusted'])
+    r1 = harness.first_drive_ratio(grid, tm.FS, tm.BAND, np.ones(bench.n), D, R)
+    assert 0.8 < r1 < 1.25, r1
+    assert abs(harness.first_drive_ratio(grid, tm.FS, tm.BAND, np.ones(bench.n), 2 * D, R) - 2 * r1) < 1e-9 * r1

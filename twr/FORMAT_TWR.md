@@ -96,7 +96,8 @@ is judged against its reference.
 The yardstick drive is the drive the scorer measures the run's voltages against. For Own, it is
 the ideal drive. For Field, it is the small-signal least-squares drive H+ R on the band lines.
 `drive_gain` is the yardstick drive's peak at full level, in structure volts per engine volt, so
-the yardstick drive is 1 engine volt peak. `drive_ceiling_vpk` is 6 dB over that.
+the yardstick drive is 1 engine volt peak. `drive_ceiling_vpk` is 6 dB over that. It is the scorer's headroom line
+(6.9), not a guard: no producer stops a run on it.
 
 ## 4. The Full Level
 
@@ -135,10 +136,10 @@ a rung, a gate of 10 percent, and the rung rule `when_settled`. Each play starts
 
 The guards are the runner's two settings:
 
-| Guard | Drive ceiling | Growth limit a play | Envelope abort | Divergence guard |
-|---|---|---|---|---|
-| `default` | 10 V | 10 dB | 0.5, on 1 sample | 3 plays |
-| `widened` | 10 V | 120 dB | 1.0, over 64 samples | off |
+| Guard | Drive ceiling (the case's volts) | Growth limit a play | First drive's predicted peak over the reference's | Envelope abort | Divergence guard |
+|---|---|---|---|---|---|
+| `default` | 10 V | 10 dB | 2 | 0.5, on 1 sample | 3 plays |
+| `widened` | 1000 V | 120 dB | 10 | 1.0, over 64 samples | off |
 
 Each built-in law also has its own growth limits: 120 dB for `matrix`, `followed` and `tempered`,
 and 6 dB for `gradient` and `paired`, each with a 40 dB floor. The tighter of the guard's limit
@@ -242,9 +243,40 @@ any run:
 ## 9. The Python Loop
 
 `pyloop/run_case.py` runs one case and writes `mtwr-run/1`: every common key, and of the engine's
-keys the play kind and the pass flag. Keys the loop cannot know are null. The laws' math is held
-to the product's law math by its parity vectors, to 1e-12. The identification is a simulated
-random identification at the first rung's level. The held-out gauges are stepped without noise.
+keys the play kind, the pass flag and the prediction's hold record. Keys the loop cannot know are
+null. The laws' math is held to the product's law math by its parity vectors, to 1e-12. The
+identification is a simulated random identification at the first rung's level.
+
+Where the engine's behavior is stated, the loop follows it:
+
+- **What a run is judged against.** With `judge_reachable` (every Field case), the pass and the
+  rung rule judge each control against the reachable reference of the loop's own prediction. The
+  run file's errors are against the case's judge reference. Without it, a control out of reach
+  over its gate holds the run. Under `default`, the hold ends the run (`held`). Under `widened`,
+  it is answered by judging each held control against the prediction's reachable reference.
+- **The first drive's check.** The model's response to the first drive, on the band's trusted
+  lines, has its peak over the reference's peak taken per control, and the largest is used. A
+  value over the guard's bound ends the run before any play, as `law_fault`.
+- **The rung rule's details.** The divergence end is checked before the pass. A plateau needs
+  only that no growth limit acted on the step that made the last drive, and a change of exactly
+  5 percent is not a plateau.
+- **The bound on leaving a rung.** A lower rung is left only when its best play's worst error is
+  at most 5 times the gate.
+- **Noise.** The measurement noise is added at the held-out gauges as well as at the controls.
+
+These still differ, with no setting to match:
+
+- The identification: the engine identifies the structure its own way, so its prediction and
+  its reachable reference differ from the loop's.
+- The engine's law-call time budget and its drive taper at the record's ends.
+- The engine's other station checks: input overload, response loss and alignment.
+
+## 9a. References and the Engine's Rest Check
+
+The engine refuses a reference column whose first or last sample is over 1e-3 of the column's
+peak. The suite's references are the structure's response, which still rings at the record's end
+after the 1,536 frames that follow the section, so most of them are refused on that rule. In this
+draft the references do not end at rest, and the shipped runner cannot run most cases.
 
 Exit status follows the runner's: 0 when the run reached the end of its ladder, 1 when it ended
 any other way, and 2 when the case was refused.
