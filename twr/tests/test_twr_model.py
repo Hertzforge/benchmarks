@@ -1,0 +1,134 @@
+"""The reference synthesis without the set's data: the record kinds, the seeding, the members, the held-back refusal,
+the sizing rule on a tiny structure, and (with the set's data and the research testbed's cached references named by
+environment variables) the bit-identity of the suite's references with the testbed's."""
+import glob
+import json
+import os
+
+import numpy as np
+import pytest
+
+import make_twr_problem as mk
+import tiny
+import twr_model as tm
+
+
+def test_grid_fills_a_power_of_two():
+    assert tm.PAD_PRE + tm.SECTION + tm.PAD_POST == tm.N == 2 ** 17
+    assert tm.FS == 8192.0 and tm.BAND == (20.0, 2000.0)
+
+
+def test_forcing_is_unit_rms_band_limited_and_padded():
+    for kind in tm.KINDS:
+        u, info = tm.forcing(3, kind, [0, 3, tm.KINDS.index(kind), 0, 29])
+        assert u.shape == (3, tm.N)
+        assert np.all(u[:, :tm.PAD_PRE] == 0) and np.all(u[:, tm.PAD_PRE + tm.SECTION:] == 0)
+        assert abs(np.sqrt(np.mean(u[:, tm.PAD_PRE:tm.PAD_PRE + tm.SECTION] ** 2)) - 1) < 1e-12
+        X = np.abs(np.fft.rfft(u[:, tm.PAD_PRE:tm.PAD_PRE + tm.SECTION], axis=1))
+        f = np.fft.rfftfreq(tm.SECTION, 1 / tm.FS)
+        out = (f < 10) | (f > 2500)                          # the ramp spreads the band edges a little
+        assert X[:, out].max() < 1e-3 * X.max()
+
+
+def test_forcing_is_seeded_and_the_tier_is_not_in_the_seed():
+    a, _ = tm.forcing(2, 'level', [5, 6, 1, 1, 29])
+    b, _ = tm.forcing(2, 'level', [5, 6, 1, 1, 29])
+    c, _ = tm.forcing(2, 'level', [5, 6, 1, 0, 29])
+    assert np.array_equal(a, b) and not np.array_equal(a, c)
+    bench = type('B', (), dict(seed=7, n=6))()
+    assert tm.seed_list(bench, 'transient', 'field') == [7, 6, 2, 1, 29]
+
+
+def test_level_kind_has_its_eight_stretches():
+    env, levels = tm.level_envelope(np.random.default_rng(3))
+    assert sorted(levels.tolist()) == sorted(tm.LEVEL_STEPS_DB)
+    edges = np.linspace(0, tm.SECTION, 9)
+    for i, lv in enumerate(levels):
+        mid = int(0.5 * (edges[i] + edges[i + 1]))
+        assert abs(20 * np.log10(env[mid]) - lv) < 1e-9
+
+
+def test_transients_are_apart_and_inside():
+    t = tm.transient_times(np.random.default_rng(4))
+    assert t.size == tm.TRANSIENTS
+    assert np.all(np.diff(t) >= tm.TRANSIENT_GAP_S * tm.FS)
+    assert t.min() > tm.RAMP_S * tm.FS and t.max() + tm.TRANSIENT_S * tm.FS < tm.SECTION - tm.RAMP_S * tm.FS
+
+
+def test_members():
+    assert tm.member_of('frame-6x6_s00') == 'frame-6x6-realistic_s00'
+    assert tm.member_of('frame-6x6-realistic_s00') is None
+    assert tm.member_of('frame-12x6-strong_s03') is None
+    assert tm.member_of('frame-12x6-strong_soft_s03') == 'frame-12x6-strong_s03'
+    assert tm.member_of('frame-6x6-realistic_hard_s01') == 'frame-6x6-realistic_s01'
+    assert mk.order_with_members(['frame-6x6_s00', 'frame-6x6-realistic_soft_s00']) == [
+        'frame-6x6-realistic_s00', 'frame-6x6_s00', 'frame-6x6-realistic_soft_s00']
+
+
+def test_held_back_structures_are_refused_without_the_flag(tmp_path):
+    assert tm.is_held_back(110) and tm.is_held_back(125) and not tm.is_held_back(35)
+    with pytest.raises(tm.Refused, match='held-back'):
+        mk.make(str(tmp_path / 'nowhere'), str(tmp_path / 'out'), 'frame-6x6-realistic_s110', ['stationary'], ['own'])
+    assert not (tmp_path / 'out').exists()                 # nothing read, nothing written
+
+
+def test_sizing_meets_the_random_full_level_on_a_tiny_structure(tmp_path):
+    name = tiny.write_random_problem(str(tmp_path), 'realistic')
+    bench = tm.load(str(tmp_path / name))
+    u, _ = tm.forcing(bench.m, 'stationary', tm.seed_list(bench, 'stationary', 'own'))
+    s, info = tm.size_full_level(bench.st, u)
+    am = tm.article_modes(bench.st)
+    want = float(np.median(np.abs(np.asarray(bench.st.raw['level_targets']['frequency_change'])[am])))
+    A = tm.linear_peaks(bench.st, u)
+    got = float(np.median(tm.effect_size(bench.st, s * A / bench.st.reference_amplitude)[am]))
+    assert abs(got - want) <= 1e-8 * want
+    assert tm.SIZE_BOUNDS[0] < s < tm.SIZE_BOUNDS[1]
+
+
+def test_a_structure_that_reaches_nyquist_is_refused(tmp_path):
+    name = tiny.write_random_problem(str(tmp_path), 'realistic')
+    p = tmp_path / name / 'structure.json'
+    st = json.load(open(p))
+    st['modes'][-1]['f_hz'] = 4100.0
+    json.dump(st, open(p, 'w'))
+    meta = json.load(open(tmp_path / name / 'problem.json'))
+    meta['structure']['sha256'] = tm.sha256(str(p))
+    json.dump(meta, open(tmp_path / name / 'problem.json', 'w'))
+    with pytest.raises(tm.Refused, match='Nyquist'):
+        tm.load(str(tmp_path / name))
+
+
+def test_a_structure_whose_hash_differs_is_refused(tmp_path):
+    name = tiny.write_random_problem(str(tmp_path), 'realistic')
+    p = tmp_path / name / 'structure.json'
+    p.write_text(p.read_text().replace('"seed": 0', '"seed": 0 '))
+    with pytest.raises(tm.Refused, match='hashes to'):
+        tm.load(str(tmp_path / name))
+
+
+# ------------------------------------------------------------------------------------------------ with the set's data
+PROBLEMS = os.environ.get('TWR_PROBLEMS')            # a folder of generated MIMO TWR problems
+TESTBED_CACHE = os.environ.get('MTWR_TESTBED_CACHE')  # the research testbed's cached references (suite/*.npz)
+
+
+@pytest.mark.skipif(not (PROBLEMS and TESTBED_CACHE), reason='needs TWR_PROBLEMS and MTWR_TESTBED_CACHE')
+def test_references_equal_the_testbeds_bit_for_bit():
+    """Every reference of every generated problem the testbed's cache also holds: R, the held-out reference and the
+    reachable reference, equal to the last bit."""
+    compared = 0
+    for pj in sorted(glob.glob(os.path.join(PROBLEMS, '*', 'problem.json'))):
+        meta = json.load(open(pj))
+        folder = os.path.dirname(pj)
+        name = os.path.basename(folder)
+        for key, r in meta['references'].items():
+            hits = glob.glob(os.path.join(TESTBED_CACHE, f"{name}_{key}_{meta['structure']['sha256'][:12]}_*.npz"))
+            if not hits:
+                continue
+            z = np.load(hits[0], allow_pickle=True)
+            rec = json.load(open(os.path.join(folder, r['file'])))
+            for mine, theirs in (('reference', 'R'), ('held_out', 'R_held_out'), ('reachable', 'R_reach')):
+                f = rec['files'][mine]
+                x = np.fromfile(os.path.join(folder, f['file']), '<f8').reshape(f['shape'])
+                assert np.array_equal(x, z[theirs]), (name, key, mine)
+            compared += 1
+    assert compared > 0

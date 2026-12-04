@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "mtwr-case/1",
+  "title": "MIMO TWR benchmark case (mtwr_run)",
+  "description": "One MIMO TWR case: a structure of the Open Benchmark Set, its controls and held-out gauges, the record's grid, the references, a built-in law and the run's settings. Every path is relative to the runner's --root. References are in the structure's output units (m/s^2), drives in engine volts. See FORMAT_RUN.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "case_id", "structure", "reference", "run"],
+  "$defs": {
+    "relpath": {"type": "string", "minLength": 1, "not": {"pattern": "(^/)|(^~)|(^[A-Za-z]:)|(\\.\\.)"}},
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "file": {
+      "type": "object", "additionalProperties": false, "required": ["file", "sha256"],
+      "properties": {"file": {"$ref": "#/$defs/relpath"}, "sha256": {"$ref": "#/$defs/sha256"}}
+    },
+    "names": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true}
+  },
+  "properties": {
+    "schema": {"const": "mtwr-case/1"},
+    "case_id": {"type": "string", "minLength": 1},
+    "structure": {"$ref": "#/$defs/file"},
+    "controls": {"anyOf": [{"$ref": "#/$defs/names", "minItems": 1}, {"type": "null"}]},
+    "held_out": {"anyOf": [{"$ref": "#/$defs/names"}, {"type": "null"}]},
+    "grid": {
+      "type": ["object", "null"], "additionalProperties": false,
+      "properties": {
+        "fs_hz": {"type": ["number", "null"], "exclusiveMinimum": 0},
+        "record_len": {"type": ["integer", "null"], "minimum": 2},
+        "section": {"type": ["array", "null"], "items": {"type": "integer", "minimum": 0}, "minItems": 2, "maxItems": 2}
+      }
+    },
+    "band_hz": {"type": ["array", "null"], "items": {"type": "number", "minimum": 0}, "minItems": 2, "maxItems": 2},
+    "drive_gain": {"type": ["number", "null"], "exclusiveMinimum": 0},
+    "reference": {"$ref": "#/$defs/file"},
+    "judge_reference": {"anyOf": [{"$ref": "#/$defs/file"}, {"type": "null"}]},
+    "held_out_reference": {"anyOf": [{"$ref": "#/$defs/file"}, {"type": "null"}]},
+    "run": {
+      "type": "object", "additionalProperties": false, "required": ["law", "guard"],
+      "properties": {
+        "law": {
+          "type": "object", "additionalProperties": false, "required": ["id"],
+          "properties": {
+            "id": {"enum": ["matrix", "gradient", "paired", "followed", "tempered"]},
+            "params": {"type": ["object", "null"]}
+          }
+        },
+        "guard": {"enum": ["widened", "default"]},
+        "ladder": {
+          "type": ["object", "null"], "additionalProperties": false,
+          "properties": {
+            "rungs_db": {"type": ["array", "null"], "items": {"type": "number", "maximum": 0}, "minItems": 1},
+            "max_plays_per_rung": {"type": ["integer", "null"], "minimum": 1, "maximum": 8},
+            "rung_rule": {"enum": ["when_settled", "on_pass", null]}
+          }
+        },
+        "identification": {
+          "type": ["object", "null"], "additionalProperties": false,
+          "properties": {"level_rule": {"enum": ["first_rung_drive", "under_reference", null]}}
+        },
+        "judge_reachable": {"type": ["boolean", "null"]},
+        "noise": {
+          "type": ["object", "null"], "additionalProperties": false,
+          "properties": {
+            "rms": {"type": ["number", "null"], "minimum": 0},
+            "seed": {"type": ["integer", "null"], "minimum": 0}
+          }
+        }
+      }
+    }
+  }
+}

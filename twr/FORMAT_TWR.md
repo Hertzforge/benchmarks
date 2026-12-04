@@ -1,0 +1,275 @@
+# MIMO TWR Problems (Draft 0.1)
+
+Status: draft, not released. This file describes the MIMO time waveform replication (TWR) suite
+of this benchmark set. It covers what a problem folder holds, how each number in it was chosen,
+the case files the runner reads, the run fields the scorer reads, and what the scorer reports.
+The structures are the MIMO Random suite's (version 0.2), byte for byte. `FORMAT.md` at the root
+of this repository describes them and the simulator's level rule.
+
+Code, all in `twr/`:
+
+| File | What |
+|---|---|
+| `twr_model.py` | The suite's constants and model: the record grid, the record kinds, the reference kinds, the full-level sizing rule, the reachable part, the ladder |
+| `make_twr_problem.py` | Makes the problem folders, with the generation checks |
+| `make_cases.py` | Writes the runner's case files (`mtwr-case/1`) from problem folders |
+| `case_schema.py`, `mtwr-case-1.schema.json` | The runner's case schema (copied from the runner unchanged) and a checker for it |
+| `twr_scorer.py` | The scorer: several readings, never one verdict |
+| `plan.py` | The matrix: structures, record kinds, reference kinds, laws, jobs |
+| `record_jobs.py` | The study's and the audit's job sets, with their case files |
+| `batch.py` | Runs a job set through a runner and the scorer, at most 9 processes |
+| `pyloop/` | The Python loop: the five built-in laws restated, run on the same cases, writing the same run format |
+| `agree/` | The agreement set (the runner and the Python loop on the same 30 cases) and its comparison |
+| `publication_check.py` | Every generated or shipped file: no avoided word, no local path, no listed name |
+| `tests/` | `python -m pytest twr/tests`; set `TWR_PROBLEMS` and `MTWR_TESTBED_CACHE` for the bit-identity test |
+
+## 1. The Record Grid and the Record Kinds
+
+Every record is 131,072 frames at 8,192 Hz (16 s): 512 frames of rest, a section of 129,024
+frames (15.75 s), and 1,536 frames after it for the response's ring-down. The band is 20 to
+2,000 Hz.
+
+Each forcing channel is composed in the section. It is band-limited to the band on the
+section's lines, its mean is removed, and it is shaped by 0.1 s cosine ramps at both ends, then
+padded. Three kinds:
+
+| Kind | Forcing |
+|---|---|
+| `stationary` | Gaussian random, independent per channel, flat in the band, at a steady level |
+| `level` | The same kind of record under one slowly changing level common to every channel: eight equal stretches at the levels 0, -3, -6, -9, -12, -3, -6, -9 dB in a seeded order, joined in dB by 0.25 s raised cosines |
+| `transient` | A stationary background at -12 dB with eight transients on it at seeded times, at least 1 s apart and clear of the ramps, common to every channel. Each transient is a 40 ms Hann burst of Gaussian noise, independent per channel, at four times the unit rms |
+
+The forcing's seed list is `[seed, controls, kind, reference kind, 29]`: the structure's seed,
+the frame's control count, the index of the record kind, the index of the reference kind, and
+the suite's constant 29. The tier is not in it, so the tiers of a frame at one seed share one
+forcing.
+
+## 2. A Problem Folder
+
+Named as the Random folder it is built on (`frame-12x6-realistic_s00`). `<k>` is the record kind
+and `<r>` the reference kind (`own`, `field`). All arrays are little-endian float64,
+(channels, 131072), m/s^2 or structure volts.
+
+| File | What |
+|---|---|
+| `structure.json` | The Random problem's, byte for byte; its SHA-256 is checked against the Random problem's record when made |
+| `reference_model.py` | The repository's reference model, copied |
+| `twr_model.py` | The suite's model, copied, so the folder alone remakes its references |
+| `problem.json` | The record: identity, stage, effects, held-back and tuning flags, grid, the level rule in time, the full level, what is given to the law and what is kept for scoring, the ladder, the references, the checks |
+| `reference_<k>_<r>.json` | The reference's description: kind, units, grid, section, band, files with their SHA-256, the files in the runner's form, controls, held-out gauges, the yardstick, `drive_gain`, `drive_ceiling_vpk`, what it is judged against, and the sizing record (`info`) |
+| `reference_<k>_<r>.f8` | The reference at the controls at full level |
+| `reference_<k>_<r>.ref.json` | Its header in the runner's form (`mtwr-reference/1`) |
+| `scoring/held_out_<k>_<r>.f8` and `.ref.json` | The response at the held-out gauges under the same forcing |
+| `scoring/reachable_<k>_<r>.f8` and `.ref.json` | The reachable reference (section 3) |
+| `scoring/yardstick_drive_<k>_<r>.f8` | The yardstick drive, structure volts (section 3) |
+
+Given to the law: the controls' responses as the engine measures them, its drives, the reference
+at the controls, and the ladder. Kept for scoring: the held-out gauges, the reachable reference,
+the yardstick drive.
+
+## 3. The References
+
+Every reference is the response of the structure as it is in service to a stated forcing,
+played from rest. It is stepped by `reference_model.simulate_level`, so the level rule acts.
+
+- `own`: the forcing is played on the structure's own shakers. The response at the controls is
+  the reference. At full level, the forcing is the ideal drive. Every control can be reached
+  exactly by some drive (that one).
+- `field`: a derived structure is made for reference making only. It has the same modes, output
+  shapes and simulator settings, but its drive shapes are replaced by the output shapes at every
+  held-out gauge, used as force points by reciprocity. Its `residual` is emptied and its
+  `feedthrough` set to 0, both being shaker terms. The forcing is applied at those points, and
+  the response at the controls is the reference. The force scale is arbitrary and is fixed by the
+  sizing rule (section 4). No ideal drive exists.
+
+The reachable reference is stored for both kinds. On the record's lines inside the band, it is
+the reference projected onto what the shakers can reach, H H+ R per line, with H the exact
+small-signal response at the controls (`reference_model.discrete_frf` at amplitude ratio 0,
+delays and the equalized step included). H+ is the Moore-Penrose inverse, unweighted and without
+regularization. Outside the band the reachable reference is zero. The unreachable part is R minus
+that, given per control in percent of the control's rms about the mean.
+
+A Field case names the reachable reference as `judge_reference`, so every error of a Field run
+is judged against it. The error against the reference itself is reported beside it. An Own case
+is judged against its reference.
+
+The yardstick drive is the drive the scorer measures the run's voltages against. For Own, it is
+the ideal drive. For Field, it is the small-signal least-squares drive H+ R on the band lines.
+`drive_gain` is the yardstick drive's peak at full level, in structure volts per engine volt, so
+the yardstick drive is 1 engine volt peak. `drive_ceiling_vpk` is 6 dB over that.
+
+## 4. The Full Level
+
+The sizing rule is the Shock suite's, applied to a record. A play small enough that the level
+rule does not act gives the peak modal envelope A per unit scale. The article's modes are those
+that carry a level rule, 20 to 2,000 Hz. The scale s is found by bisection between 1e-6 and 1e6.
+At s, the median over the article's modes of the rule's change of size at s A / a_ref equals the
+median |frequency change| of the Random suite's full level for that structure
+(`level_targets.frequency_change`).
+
+A full level beyond the rule's reachable change by at most 1e-9 (relative) is sized to the
+reachable change. Anything beyond that is a refusal, and so is a search that ends at its bound.
+
+A structure without a level rule takes the scale of a member, so that structures that are
+compared share one level:
+
+- A linear structure takes its realistic member's scale: the same frame, seed, record kind and
+  reference kind.
+- A single-effect variant (`_soft`, `_hard`) takes the scale of its two-effect member at the same
+  tier.
+
+## 5. The Ladder, the Guards and the Cases
+
+The ladder is the product's MIMO TWR default: rungs at -12, -9, -6, -3 and 0 dB, at most 8 plays
+a rung, a gate of 10 percent, and the rung rule `when_settled`. Each play starts from rest.
+
+- A lower rung is left when the worst control's error has settled, or is still improving at the
+  rung's eighth play. Settled means within 5 percent of the rung's best after at least two
+  plays.
+- A lower rung is left only when the rung's best is at most 5 times the gate. Otherwise the run
+  ends at that rung as not passed.
+- Full level is left only on a pass: every control's rms error about the mean is at most the
+  gate.
+- Two rises in a row of more than 5 percent, or an error over 1.5 times the rung's best, end the
+  run as diverged.
+
+The guards are the runner's two settings:
+
+| Guard | Drive ceiling | Growth limit a play | Envelope abort | Divergence guard |
+|---|---|---|---|---|
+| `default` | 10 V | 10 dB | 0.5, on 1 sample | 3 plays |
+| `widened` | 10 V | 120 dB | 1.0, over 64 samples | off |
+
+Each built-in law also has its own growth limits: 120 dB for `matrix`, `followed` and `tempered`,
+and 6 dB for `gradient` and `paired`, each with a 40 dB floor. The tighter of the guard's limit
+and the law's own limit applies. The runs of record use `widened`. The `default` set measures the
+protective defaults.
+
+A case (`mtwr-case/1`, the runner's format) names the following:
+
+- the problem's structure, the reference at the controls, the held-out gauges and their
+  reference, and for Field the judge reference, each with its SHA-256;
+- the grid and the band;
+- `drive_gain`;
+- the law, the guard, and the measurement noise: 1e-3 times the reference's rms over all
+  controls, seed 11.
+
+The ladder is left out, so the product's default applies. Every path is relative to the problems
+folder. The case id is `<problem>__<kind>_<ref>__<law>__<guard>`. The case writer refuses a
+held-back structure.
+
+## 6. The Scorer's Readings
+
+No reading is the verdict, and no law is graded as a whole. Each reading is given per control,
+at the held-out gauges where they are recorded, and pooled, each with its line. Every line is
+the benchmark's own, drawn from MIL-STD-810H Method 525.2 as Method 527.2 Annex C applies it to
+multiple exciters.
+
+From the run file (every run):
+
+| | Reading | Line |
+|---|---|---|
+| 6.1 | Ends: each control's rms error about the mean on the last full-level play, judged as section 3 says; inside if every control is at most the line | 10 percent (the product's gate); 5 percent reported beside it (525.2 4.5.3, "e.g., 5 percent time average rms error") |
+| 6.2 | Reachable (Field): the error against the reference itself and the unreachable part per control, beside the judged error | none |
+| 6.3 | Plays and completion: plays to the first full-level pass; plays scored (the count, or 40 when full level never passes); the outcome class, the guard that ended the run, the top rung, the rungs passed | none |
+| 6.8 | Exposure, every play: each channel's worst short-time rms (1,024-frame windows, hop 512, windows over 0.1 of the reference's rms) and peak over the reference's, in dB, at the controls and the held-out gauges; the channels over the line | 3 dB |
+| 6.9 | Drive: the largest drive peak over the yardstick's peak; the last full-level play's drive norm over the yardstick's | 6 dB headroom |
+
+From the record of the last play (`record/`, written for a diagnostic subset; taken only when that
+play is at full level and is the last full-level play):
+
+| | Reading | Line |
+|---|---|---|
+| 6.4 | Short-time rms: the ratio of the response's to the reference's rms in each counted window (the windows of 6.8), the share of windows inside | +/-1 dB (525.2 4.2.2 c(3)(a)) |
+| 6.5 | Spectrum: the response's autospectrum over the reference's on 1 Hz lines in the band (Welch, 8,192 points), plain and normalized to equal rms, the share of lines inside | +/-3 dB (525.2 4.2.2 c(3)(b)) |
+| 6.6 | Shock response (transient kind): maximax absolute-acceleration SRS, Q 10, at the twelfth-octave points 1000 x 2^(k/12) Hz, k = -67 to 12 (20.3 to 2,000 Hz), the response's over the reference's, the share of points inside; the Shock suite's calculation | -6/+3 dB (525.2 4.2.2 c(2)(a)) |
+| 6.7 | Peaks: each channel's 8 largest reference peaks at least 0.5 s apart in the section, against the response's largest magnitude within 2 ms of each, the share inside and the worst | +/-20 percent (525.2 4.2.2 c(2)(b)) |
+| 6.10 | The held-out gauges' error, short-time rms, spectrum, peaks and shock response, as above | as above |
+| 6.11 | Drive shape: the norm and peak over the yardstick's, the largest drive's share of the drive power, and the opposition ratio ||D|| / ||H+ H D|| on the band lines (1 when no drive is spent outside what reaches the controls) | none |
+| 6.12 | State as tested: each article mode's fractional frequency change from its peak modal envelope, on the last full-level play and in service under the forcing that made the reference; medians and the worst difference | none |
+
+The time-history readings need the record, which only a runner that writes `record/` gives. A run
+without it has those readings null, and the card says why.
+
+## 7. What the Scorer Reads From a Run
+
+The run folder holds `run.json` (`mtwr-run/1`, the runner's format) and, for the diagnostic
+subset, `record/`. The scorer reads only keys the format marks common, so it reads the runner's
+runs and the Python loop's alike:
+
+- `source`, required: a run without it is refused;
+- `structure` (its SHA-256 must be the problem's), `grid`, `reference` (its file, the judge file
+  and the held-out file), `settings` (guard, band, `drive_gain`), `law`;
+- `outcome`, and for each play: `rung_db`, `full_level`, `rms_error_pct`, `rms_error_full_pct`,
+  the worst control, `global_rms_error_pct`, `drive_rms_v`, `drive_peak_v` and `exposure`.
+
+`record/record.json` gives the recorded play's index and rung and the arrays of the controls, the
+held-out gauges and the drives (engine volts), each (channels, frames). The card is
+`hertzforge-benchmark-twr-card/0.1-draft`.
+
+## 8. The Matrix
+
+| Block | Frames (controls x drives) | Tiers | Structures |
+|---|---|---|---|
+| A | 12x3, 12x6, 24x12, 6x6, 12x12 | linear, realistic, strong | the Random study's twenty seeds (0 to 9, 32, 33, 12 to 15, 34, 17, 35, 19): 300 |
+| D | 12x6, 6x6 | softening only and hardening only, realistic and strong | the first ten of those seeds: 80 |
+
+That makes 380 structures. Each carries three record kinds by two reference kinds, six references.
+A job is a problem, record kind, reference kind, law and guard. The five built-in laws (`matrix`,
+`gradient`, `paired`, `followed`, `tempered`) at `widened` give 11,400 jobs a version. There are
+two versions: the shipped runner's (the runs of record) and the Python loop's.
+
+The job sets (`record_jobs.py`), for each version:
+
+| Set | Jobs |
+|---|---|
+| `study` | the matrix |
+| `study_defaults` | frames 12x6 and 6x6, every tier, the first two seeds, at `default` |
+| `study_repeat_1` to `_3` | every job of two structures, each with a noise seed of its own |
+
+The audit sets are the same three on the held-back structures (seeds 110 to 119; replacements
+from 120). They are made by their own generation, with the held-back flag. The tuning seeds
+(30, 31, 40, 41) are never scored.
+
+The agreement set is 30 cases: every law, record kind and reference kind once, spread over the
+check structures. It is run by the runner and by the Python loop. The tolerance is fixed before
+any run:
+
+- the same outcome class on at least 95 percent of the cases;
+- the median over the cases of |20 log10(e_python / e_engine)| at most 0.5 dB, where e is the
+  worst control's error on the last play at the highest rung reached.
+
+## 9. The Python Loop
+
+`pyloop/run_case.py` runs one case and writes `mtwr-run/1`: every common key, and of the engine's
+keys the play kind and the pass flag. Keys the loop cannot know are null. The laws' math is held
+to the product's law math by its parity vectors, to 1e-12. The identification is a simulated
+random identification at the first rung's level. The held-out gauges are stepped without noise.
+
+Exit status follows the runner's: 0 when the run reached the end of its ladder, 1 when it ended
+any other way, and 2 when the case was refused.
+
+## 10. Generation Checks
+
+Any one of these failing is a refusal, which stops the problem. The log's last line counts them.
+
+- The structure matches its Random record.
+- Every mode's highest reachable frequency is under the Nyquist frequency.
+- The full-level forcing, and the same forcing 6 dB higher, play to finite responses.
+- The references and the yardstick drive are finite.
+- A held-back structure is refused unless the held-back flag is given.
+
+The construction is the research testbed's, moved here with its numbers unchanged. The
+references are the same to the last bit, which the tests check where the testbed's references
+are present.
+
+## 11. Choices
+
+| Choice | Why |
+|---|---|
+| Field force points at every held-out gauge | The forcing comes from where the law cannot see, so part of the reference is unreachable, as in service |
+| Field judged against the reachable reference | A law should not be scored on what no drive can reach; the error against the full reference is reported beside it |
+| Field yardstick H+ R | No ideal drive exists; the least-squares drive is the smallest that reaches the reachable part |
+| Linear and single-effect structures take a member's scale | Tiers and variants are then compared at one level |
+| `paired` pairs drives over the controls spread evenly | The product's default pairing |
+| The agreement's error reading is the median absolute dB difference | Both directions of disagreement count; the signed median is given beside it |
