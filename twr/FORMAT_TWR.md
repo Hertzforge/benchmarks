@@ -18,6 +18,7 @@ Code, all in `twr/`:
 | `plan.py` | The matrix: structures, record kinds, reference kinds, laws, jobs |
 | `record_jobs.py` | The study's and the audit's job sets, with their case files |
 | `batch.py` | Runs a job set through a runner and the scorer, at most 9 processes |
+| `pilot.py` | Clock time and disk of a batch, by law, frame and tier, and the projection of a matrix from it |
 | `pyloop/` | The Python loop: the five built-in laws restated, run on the same cases, writing the same run format |
 | `agree/` | The agreement set (the runner and the Python loop on the same 30 cases) and its comparison |
 | `publication_check.py` | Every generated or shipped file: no avoided word, no local path, no listed name |

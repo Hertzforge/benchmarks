@@ -348,13 +348,14 @@ def score(run_dir, root):
     g = float(set_['drive_gain'])
     ypk, yrms = np.max(np.abs(yard), axis=1) / g, rms0(yard) / g
     yrms_all = np.sqrt(np.mean(yard ** 2, axis=1)) / g
-    dpk = max(max(p['drive_peak_v']) for p in plays) if plays else None
+    pk = [max(p['drive_peak_v']) for p in plays if p.get('drive_peak_v')]      # a play cut short has none
+    dpk = max(pk) if pk else None
     card['drive'] = dict(
         yardstick=rmeta['yardstick'], yardstick_peak_v=float(np.max(ypk)),
         largest_peak_v=dpk, largest_peak_over_yardstick_db=None if dpk is None else float(db20(dpk, np.max(ypk))),
         headroom_line_db=tm.DRIVE_HEADROOM_DB,
         over_headroom=None if dpk is None else bool(db20(dpk, np.max(ypk)) > tm.DRIVE_HEADROOM_DB),
-        last_full_level_norm_over_yardstick=(None if last is None else float(
+        last_full_level_norm_over_yardstick=(None if last is None or not last.get('drive_rms_v') else float(
             np.sqrt(np.sum(np.square(last['drive_rms_v'])) / np.sum(yrms_all ** 2)))))
 
     # readings from the record

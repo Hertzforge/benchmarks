@@ -157,3 +157,11 @@ def test_a_run_file_without_its_source_is_refused(tmp_path):
     json.dump(run, open(os.path.join(rd, 'run.json'), 'w'))
     with pytest.raises(ValueError, match='source'):
         sc.score(rd, root)
+
+
+def test_a_play_cut_short_has_no_drive_and_the_card_still_reads(tmp_path):
+    cut = play(2, -6.0, [80.0, 60.0])
+    cut.update(drive_rms_v=None, drive_peak_v=None, exposure=None)
+    rd, root = fake(tmp_path, [play(1, -6.0, [30.0, 20.0], drive_pk=0.7), cut], 'tripped')
+    c = sc.score(rd, root)
+    assert c['drive']['largest_peak_v'] == 0.7 and c['exposure']['plays'] == 1

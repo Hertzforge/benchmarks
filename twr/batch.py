@@ -194,13 +194,16 @@ class Batch:
             self.count('failed'); self.log(f"failed {cid}: the runner: {info['failed']}")
             return
         json.dump(info, open(os.path.join(rd, 'batch.json'), 'w'), indent=1)
+        t1 = time.time()
         q = subprocess.run([sys.executable, os.path.join(HERE, 'twr_scorer.py'), rd, '--root', a.problems,
                             '--out', os.path.join(rd, 'card.tmp')], capture_output=True, text=True)
+        info['score_s'] = round(time.time() - t1, 3)
         if q.returncode != 0 or not os.path.exists(os.path.join(rd, 'card.tmp')):
             info['failed'] = 'scorer: ' + (q.stderr.strip().splitlines()[-1] if q.stderr.strip() else f'exit {q.returncode}')
             json.dump(info, open(os.path.join(rd, 'batch.json'), 'w'), indent=1)
             self.count('failed'); self.log(f"failed {cid}: {info['failed']}")
             return
+        json.dump(info, open(os.path.join(rd, 'batch.json'), 'w'), indent=1)
         card = json.load(open(os.path.join(rd, 'card.tmp')))
         card['batch'] = dict(name=a.name, code_sha256=self.code, runner_sha256=self.runner_sha, runner_exit=code)
         json.dump(card, open(os.path.join(rd, 'card.json'), 'w'), indent=1, default=float)
