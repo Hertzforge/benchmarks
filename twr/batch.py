@@ -121,12 +121,12 @@ def sha256(path):
 
 
 def code_hash():
-    """One SHA-256 over the suite's code: every .py of twr/ and twr/pyloop/ (not the tests), reference_model.py and
-    shock/shock_model.py (the scorer's SRS), by name and bytes."""
+    """One SHA-256 over the suite's code: every .py of twr/ and twr/pyloop/ (not the tests), reference_model.py,
+    shock/shock_model.py (the scorer's SRS) and sine/pyloop/fitted.py (the linear tier's step), by name and bytes."""
     h = hashlib.sha256()
     files = (sorted(f for f in os.listdir(HERE) if f.endswith('.py'))
              + sorted('pyloop/' + f for f in os.listdir(os.path.join(HERE, 'pyloop')) if f.endswith('.py'))
-             + ['../reference_model.py', '../shock/shock_model.py'])
+             + ['../reference_model.py', '../shock/shock_model.py', '../sine/pyloop/fitted.py'])
     for f in files:
         p = os.path.normpath(os.path.join(HERE, f))
         h.update(f.encode() + b'\0' + open(p, 'rb').read() + b'\0')

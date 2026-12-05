@@ -11,7 +11,9 @@ MODES_HZ = [3.0, 5.0, 90.0, 210.0, 380.0, 640.0, 1050.0, 1600.0]
 RIGID = 2
 
 
-def structure(variant='realistic', seed=0, n=3, m=2, h=4, effects=('soft', 'hard')):
+def structure(variant='realistic', seed=0, n=3, m=2, h=4, effects=('soft', 'hard'), fitted=False):
+    """`fitted`: the linear variant ('none') with the set's linear-tier step (the fitted discretization) in place of
+    the equalized step."""
     rng = np.random.default_rng(1000 + seed)
     outs = ([dict(name=f'c{i + 1:02d}', role='control') for i in range(n)]
             + [dict(name=f'h{i + 1:02d}', role='held_out') for i in range(h)])
@@ -30,6 +32,11 @@ def structure(variant='realistic', seed=0, n=3, m=2, h=4, effects=('soft', 'hard
             fc.append(-0.02)
         modes.append(mo)
     sid = f'frame-3x2' + ('' if variant == 'none' else f'-{variant}')
+    sim = dict(feedthrough=0.0, residual=[], transport_delay_samples=0, output_delays_s=[],
+               step=dict(kind='equalized', band_hz=2000.0, half_taps=2))
+    if fitted and variant == 'none':
+        del sim['step']
+        sim['discretization'] = dict(kind='fitted', band_hz=2200.0, taps=9, delay=4)
     return dict(schema='hertzforge-benchmark-structure/0.2-draft', structure_id=sid, seed=seed, variant=variant,
                 kind='modal' if variant == 'none' else 'jointed', what='a tiny test structure',
                 units=dict(drive='V', output='m/s^2'), n_modes=len(modes), n_drives=m, n_outputs=n + h,
@@ -37,9 +44,7 @@ def structure(variant='realistic', seed=0, n=3, m=2, h=4, effects=('soft', 'hard
                 outputs=outs, level_law=dict(kind='jointed', delta=0.0, damping_gain=0.0, freq_exponent=1.0,
                                              damping_exponent=1.0, decay_cycles=5.0),
                 level_targets=dict(frequency_change=fc),
-                simulator=dict(feedthrough=0.0, residual=[], transport_delay_samples=0, output_delays_s=[],
-                               step=dict(kind='equalized', band_hz=2000.0, half_taps=2)),
-                modes=modes)
+                simulator=sim, modes=modes)
 
 
 def write_random_problem(root, variant='realistic', seed=0, **kw):

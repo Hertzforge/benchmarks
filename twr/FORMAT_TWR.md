@@ -57,6 +57,7 @@ and `<r>` the reference kind (`own`, `field`). All arrays are little-endian floa
 | `structure.json` | The Random problem's, byte for byte; its SHA-256 is checked against the Random problem's record when made |
 | `reference_model.py` | The repository's reference model, copied |
 | `twr_model.py` | The suite's model, copied, so the folder alone remakes its references |
+| `fitted.py` | The linear tier's step (the simulator's fitted modal filters), copied |
 | `problem.json` | The record: identity, stage, effects, held-back and tuning flags, grid, the level rule in time, the full level, what is given to the law and what is kept for scoring, the ladder, the references, the checks |
 | `reference_<k>_<r>.json` | The reference's description: kind, units, grid, section, band, files with their SHA-256, the files in the runner's form, controls, held-out gauges, the yardstick, `drive_gain`, `drive_ceiling_vpk`, what it is judged against, and the sizing record (`info`) |
 | `reference_<k>_<r>.f8` | The reference at the controls at full level |
@@ -72,7 +73,7 @@ the yardstick drive.
 ## 3. The References
 
 Every reference is the response of the structure as it is in service to a stated forcing,
-played from rest. It is stepped by `reference_model.simulate_level`, so the level rule acts.
+played from rest. It is stepped as the engine's simulator plays it (below), so the level rule acts.
 
 - `own`: the forcing is played on the structure's own shakers. The response at the controls is
   the reference. At full level, the forcing is the ideal drive. Every control can be reached
@@ -91,14 +92,15 @@ delays and the equalized step included). H+ is the Moore-Penrose inverse, unweig
 regularization. Outside the band the reachable reference is zero. The unreachable part is R minus
 that, given per control in percent of the control's rms about the mean.
 
-For the linear tier, the reference model steps a structure with its triangle hold, so the
-references, the reachable references and the yardstick drive of a linear structure are made on
-that step, not on the fitted discretization the simulator plays (section 9). On the six linear
-structures of the screen, the triangle hold's small-signal response at the controls departs from
-the fitted filters' (their four-sample delay taken out) by a median of 4.2 to 5.0 percent over
-the band, and by at most 16 to 19 percent, near 2,000 Hz. Below 500 Hz it departs by at most 2.0
-percent. The reachable share a linear problem states is therefore the triangle hold's. On a
-frame with more controls than drives, the simulator's structure can reach a slightly different share.
+Every structure is stepped as the engine's simulator plays it (`twr_model.simulate`). A
+structure of the linear tier (`simulator.discretization` of kind `fitted`) is stepped by its
+fitted modal filters, the simulator's own, restated in `sine/pyloop/fitted.py` and copied into the
+problem folder as `fitted.py`. Its exact small-signal response, used for the reachable reference
+and the yardstick, is the filters' response, which carries the filters' four-sample delay. Every
+other structure is stepped by `reference_model.simulate_level`. The reference model's own step for
+a modal structure, the triangle hold, departs from the fitted filters' response (their delay
+taken out) by a median of 4.2 to 5.0 percent over the band on the six linear structures of the
+screen, and by at most 16 to 19 percent, near 2,000 Hz.
 
 ### At Rest
 

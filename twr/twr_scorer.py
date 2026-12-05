@@ -235,7 +235,7 @@ def opposition(st, D, fs, band, rows):
     kk = np.nonzero((f >= band[0]) & (f <= band[1]))[0]
     num = den = 0.0
     for c in np.array_split(kk, max(1, kk.size // 4096)):
-        H = rm.discrete_frf(st, f[c], fs, rows=rows)                    # (lines, n, m)
+        H = tm.small_signal_frf(st, f[c], fs, rows=rows)                # (lines, n, m)
         P = np.linalg.pinv(H) @ H                                       # (lines, m, m)
         x = X[:, c].T[:, :, None]                                       # (lines, m, 1)
         num += float(np.sum(np.abs(x) ** 2))
@@ -244,7 +244,7 @@ def opposition(st, D, fs, band, rows):
 
 
 def state_of(st, D, fs):
-    run = rm.simulate_level(st, D.T, fs, rows=np.arange(1))
+    run = tm.simulate(st, D.T, fs, rows=np.arange(1))
     r = run.peak_envelope / st.reference_amplitude
     return r
 

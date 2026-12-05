@@ -2,8 +2,10 @@
 full-level sizing rule, the reachable part, and the checks at generation. NumPy only. A copy is in every problem
 folder, beside `reference_model.py`, so the folder alone remakes its references.
 
-Every reference is the response of the structure as it is in service (stepped by `reference_model.simulate_level`,
-so the level rule acts) to a stated forcing, played from rest:
+Every reference is the response of the structure as it is in service to a stated forcing, played from rest, stepped
+as the engine's simulator plays it (`simulate`): a structure with a fitted discretization (the linear tier) by its
+fitted modal filters (`fitted.py`, the Sine suite's restatement of the simulator's `fitted.rs`, copied beside this file
+in a problem folder), every other structure by `reference_model.simulate_level`, so the level rule acts:
 
 - `own`: the forcing is played on the structure's own shakers; the response at the controls is the reference and the
   forcing, at full level, is the ideal drive. Every channel can be reached exactly by some drive (that one).
@@ -16,8 +18,9 @@ so the level rule acts) to a stated forcing, played from rest:
 
 The reachable reference, stored for both kinds and the one a Field reference is judged against: on the record's own
 lines inside the band (20 to 2 000 Hz), the reference projected on what the shakers can reach in the structure's exact
-small-signal response at the controls (`reference_model.discrete_frf` at amplitude ratio 0, delays and the equalized
-step included), H H+ R per line (Moore-Penrose, unweighted, no regularization), zero outside the band. The
+small-signal response at the controls as the simulator plays it (`small_signal_frf`: the fitted filters' response
+for the linear tier, else `reference_model.discrete_frf` at amplitude ratio 0, delays and the equalized step
+included), H H+ R per line (Moore-Penrose, unweighted, no regularization), zero outside the band. The
 unreachable part is R minus that, per control, in percent of the control's rms about the mean.
 
 The record grid: 131 072 frames at 8 192 Hz (16 s), a section of 129 024 frames (15.75 s) with 512 frames of rest
@@ -46,9 +49,10 @@ Checks at generation (a refusal stops it): the structure's highest reachable fre
 and the full-level forcing and the same 6 dB higher play to finite responses.
 
 The construction is the research testbed's (`mtwr_gym.suite`, `references`, `structures`), moved here with its
-numbers unchanged; the stepper is the reference model's own, to which the testbed's compiled stepper is held to the
-last bit, so the references are the same to the last bit (the suite's tests check it where the testbed's references
-are present).
+numbers unchanged; the stepper of every structure but the linear tier is the reference model's own, to which the
+testbed's compiled stepper is held to the last bit, so those references are the same to the last bit (the suite's
+tests check it where the testbed's references are present). The testbed stepped the linear tier with the reference
+model's triangle hold, which the simulator does not use; the linear tier's references differ from it.
 """
 import copy
 import hashlib
@@ -64,6 +68,52 @@ except ImportError:                       # imported from the repository root's 
     import sys
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     import reference_model as rm
+
+
+
+def _load_fitted():
+    """The simulator's fitted modal filters (the linear tier's step, `fitted.rs`), restated in the Sine suite's
+    `sine/pyloop/fitted.py`: the copy beside this file in a problem folder, else the repository's."""
+    import importlib.util
+    here = os.path.dirname(os.path.abspath(__file__))
+    for p in (os.path.join(here, 'fitted.py'), os.path.join(os.path.dirname(here), 'sine', 'pyloop', 'fitted.py')):
+        if os.path.isfile(p):
+            spec = importlib.util.spec_from_file_location('twr_fitted', p)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod, p
+    raise ImportError('fitted.py: neither beside twr_model.py nor at sine/pyloop/fitted.py')
+
+
+fitted, FITTED_PATH = _load_fitted()
+
+
+class _FittedRun:
+    def __init__(self, outputs, state, peak_envelope):
+        self.outputs, self.state, self.peak_envelope = outputs, state, peak_envelope
+
+
+def simulate(st, drive, fs, rows=None, **kw):
+    """Step `drive` (samples, drives) through the structure as the engine's simulator plays it, from rest: a structure
+    with a fitted discretization (the linear tier) by its fitted modal filters, every other structure by
+    `reference_model.simulate_level`. Returns an object with `outputs` (samples, rows) and `peak_envelope` (zero for
+    the fitted filters, which carry no level rule)."""
+    if not fitted.is_fitted(st):
+        return rm.simulate_level(st, drive, fs, rows=rows, **kw)
+    rr = np.arange(st.n_outputs) if rows is None else np.asarray(rows, int)
+    fm = fitted.FittedModal(st, rr, fs)
+    y = fm.step(np.atleast_2d(np.asarray(drive, float)))
+    return _FittedRun(y, fm.w.copy(), np.zeros(st.n_modes))
+
+
+def small_signal_frf(st, f_hz, fs, rows=None):
+    """The exact small-signal response of the structure as the engine's simulator plays it, (lines, rows, drives) per
+    volt: the fitted filters' for the linear tier, else `reference_model.discrete_frf`."""
+    if not fitted.is_fitted(st):
+        return rm.discrete_frf(st, f_hz, fs, rows=rows)
+    rr = np.arange(st.n_outputs) if rows is None else np.asarray(rows, int)
+    return fitted.FittedModal(st, rr, fs).frf(f_hz)
+
 
 MODEL_VERSION = '0.1-draft'
 FS = 8192.0
@@ -272,7 +322,7 @@ def effect_size(st, r):
 
 def linear_peaks(st, u, fs=FS, step=None):
     """Peak modal envelope per unit scale, from a play small enough that the rule does not act."""
-    step = step or rm.simulate_level
+    step = step or simulate
     s = 1.0
     am = article_modes(st, (0.0, fs))
     for _ in range(3):
@@ -329,7 +379,7 @@ def reachable_part(bench, R, fs=FS, band=BAND):
     reach = np.zeros_like(Rf)
     for a in range(0, k.size, 4096):
         kk = k[a:a + 4096]
-        H = rm.discrete_frf(bench.st, f[kk], fs, rows=bench.controls)          # (lines, n, m)
+        H = small_signal_frf(bench.st, f[kk], fs, rows=bench.controls)        # (lines, n, m)
         Hp = np.linalg.pinv(H)                                                # (lines, m, n)
         reach[:, kk] = np.einsum('lnm,lmc,cl->nl', H, Hp, Rf[:, kk])
     Rr = np.fft.irfft(reach, nr, axis=1)
@@ -349,7 +399,7 @@ def least_squares_drive(bench, R, fs=FS, band=BAND):
     D = np.zeros((bench.m, Rf.shape[1]), complex)
     for a in range(0, k.size, 4096):
         kk = k[a:a + 4096]
-        H = rm.discrete_frf(bench.st, f[kk], fs, rows=bench.controls)
+        H = small_signal_frf(bench.st, f[kk], fs, rows=bench.controls)
         D[:, kk] = np.einsum('lmc,cl->ml', np.linalg.pinv(H), Rf[:, kk])
     return np.fft.irfft(D, nr, axis=1)
 
@@ -406,10 +456,11 @@ def make(bench, kind, ref_kind, fs=FS, step=None, member=None):
     """One reference: dict with R (n, N), R_held_out (h, N), R_reach (n, N), ideal (m, N) or None, info.
 
     `member`: for a linear structure, its realistic member's Bench (loaded from beside it when None). `step`: the
-    stepper (`reference_model.simulate_level` when None; any stepper equal to it to the last bit gives the same)."""
+    stepper (`simulate` when None: the engine simulator's step; any stepper equal to it to the last bit gives the
+    same)."""
     if kind not in KINDS or ref_kind not in REF_KINDS:
         raise ValueError((kind, ref_kind))
-    step = step or rm.simulate_level
+    step = step or simulate
     st = bench.st if ref_kind == 'own' else force_structure(bench)
     u, finfo = forcing(st.n_drives, kind, seed_list(bench, kind, ref_kind), fs)
     if bench.tier == 'linear':

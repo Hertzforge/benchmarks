@@ -4,6 +4,8 @@ environment variables) the bit-identity of the suite's references with the testb
 import glob
 import json
 import os
+import subprocess
+import sys
 
 import numpy as np
 import pytest
@@ -11,6 +13,8 @@ import pytest
 import make_twr_problem as mk
 import tiny
 import twr_model as tm
+
+TWR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def test_grid_fills_a_power_of_two():
@@ -230,3 +234,118 @@ def test_an_untapered_reference_equals_the_testbeds_bit_for_bit():
                 assert np.array_equal(d[k], z[k]), (name, key, k)
             return
     pytest.fail('no generated problem sized on its own is in the cache')
+
+
+# ------------------------------------------------------------------------------------------- the linear tier's step
+def _fitted_module():
+    """The simulator's fitted modal filters, restated in the Sine suite (`sine/pyloop/fitted.py`), loaded apart from the
+    suite's own loading of it."""
+    import importlib.util
+    p = os.path.join(os.path.dirname(TWR), 'sine', 'pyloop', 'fitted.py')
+    spec = importlib.util.spec_from_file_location('fitted_for_test', p)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _linear_pair(tmp_path, fitted=True):
+    tiny.write_random_problem(str(tmp_path), 'realistic')
+    name = tiny.write_random_problem(str(tmp_path), 'none', fitted=fitted)
+    return tm.load(str(tmp_path / name)), tm.load(str(tmp_path / 'frame-3x2-realistic_s00'))
+
+
+def test_the_linear_tiers_references_are_the_engine_simulators_fitted_step(tmp_path):
+    bench, member = _linear_pair(tmp_path)
+    fit = _fitted_module()
+    assert fit.is_fitted(bench.st)
+    d = tm.make(bench, 'stationary', 'own', member=member)
+    rows = np.concatenate([bench.controls, bench.held_out])
+    y = fit.FittedModal(bench.st, rows, tm.FS).step(d['ideal'].T).T
+    assert np.array_equal(d['R'], y[:bench.n]) and np.array_equal(d['R_held_out'], y[bench.n:])
+    tri = tm.rm.simulate_level(bench.st, d['ideal'].T, tm.FS, rows=bench.controls).outputs.T
+    assert np.max(tm.lm_rms(tri - d['R']) / tm.lm_rms(d['R'])) > 1e-2           # the triangle hold is not it
+
+
+def test_the_linear_tiers_reachable_part_and_yardstick_are_on_the_fitted_step(tmp_path):
+    bench, member = _linear_pair(tmp_path)
+    fit = _fitted_module()
+    R = np.random.default_rng(3).standard_normal((bench.n, 8192))
+    f = np.fft.rfftfreq(8192, 1 / tm.FS)
+    k = np.nonzero((f >= tm.BAND[0]) & (f <= tm.BAND[1]))[0]
+    H = fit.FittedModal(bench.st, bench.controls, tm.FS).frf(f[k])
+    Rf = np.fft.rfft(R, axis=1)
+    want = np.zeros_like(Rf)
+    want[:, k] = np.einsum('lnm,lmc,cl->nl', H, np.linalg.pinv(H), Rf[:, k])
+    Rr, _ = tm.reachable_part(bench, R)
+    assert np.max(np.abs(Rr - np.fft.irfft(want, 8192, axis=1))) <= 1e-12 * np.max(np.abs(Rr))
+    D = np.zeros((bench.m, Rf.shape[1]), complex)
+    D[:, k] = np.einsum('lmc,cl->ml', np.linalg.pinv(H), Rf[:, k])
+    got = tm.least_squares_drive(bench, R)
+    assert np.max(np.abs(got - np.fft.irfft(D, 8192, axis=1))) <= 1e-12 * np.max(np.abs(got))
+
+
+def test_the_maker_and_the_loop_step_the_linear_tier_alike(tmp_path):
+    """The maker's step and the Python loop's (`pyloop/stepper.py`) are one: the same samples and the same response, to
+    the last bit. The loop's test holds the step to its own response and to the continuous response delayed."""
+    from pyloop import stepper
+    bench, _ = _linear_pair(tmp_path)
+    d = np.random.default_rng(5).standard_normal((4096, bench.m))
+    a = tm.simulate(bench.st, d, tm.FS, rows=bench.controls).outputs
+    assert np.array_equal(a, stepper.simulate_level(bench.st, d, tm.FS, rows=bench.controls).outputs)
+    f = np.arange(0.0, 4097.0)
+    assert np.array_equal(tm.small_signal_frf(bench.st, f, tm.FS, rows=bench.controls),
+                          stepper.discrete_frf(bench.st, f, tm.FS, rows=bench.controls))
+
+
+def test_the_scorer_reads_the_linear_tier_on_the_fitted_step(tmp_path):
+    import twr_scorer as sc
+    bench, _ = _linear_pair(tmp_path)
+    fit = _fitted_module()
+    D = np.random.default_rng(4).standard_normal((bench.m, 8192))
+    X = np.fft.rfft(D, axis=1)
+    f = np.fft.rfftfreq(8192, 1 / tm.FS)
+    k = np.nonzero((f >= 20.0) & (f <= 2000.0))[0]
+    one = bench.controls[:1]                        # one control, two drives: H+ H is a projection that depends on H
+    H = fit.FittedModal(bench.st, one, tm.FS).frf(f[k])
+    x = X[:, k].T[:, :, None]
+    want = np.sqrt(np.sum(np.abs(x) ** 2) / np.sum(np.abs((np.linalg.pinv(H) @ H) @ x) ** 2))
+    got = sc.opposition(bench.st, D, tm.FS, (20.0, 2000.0), one)
+    assert abs(got - want) <= 1e-12 * want
+
+
+@pytest.mark.skipif(subprocess.run(['git', '-C', TWR, 'cat-file', '-e', '72b887a^{commit}'],
+                                   capture_output=True).returncode != 0, reason='needs the repository at 72b887a')
+def test_jointed_and_unfitted_problems_are_made_as_at_72b887a_to_the_bit(tmp_path):
+    """The problem maker at 72b887a (before the linear tier's fitted step) and now, on a jointed structure and a modal
+    structure with no fitted discretization: every array and record of the folders the same, byte for byte, apart
+    from the copied code."""
+    import tarfile
+    import io
+    random = tmp_path / 'random'
+    tiny.write_random_problem(str(random), 'realistic')
+    tiny.write_random_problem(str(random), 'none')
+    old = tmp_path / 'old'
+    arc = subprocess.run(['git', '-C', os.path.dirname(TWR), 'archive', '72b887a', 'reference_model.py', 'twr'],
+                         capture_output=True, check=True).stdout
+    tarfile.open(fileobj=io.BytesIO(arc)).extractall(old)
+    args = ['--random', str(random), '--structures', 'frame-3x2-realistic_s00,frame-3x2_s00',
+            '--kinds', 'stationary,transient', '--refs', 'own,field']
+    for code, out in ((old / 'twr', tmp_path / 'p_old'), (TWR, tmp_path / 'p_new')):
+        r = subprocess.run([sys.executable, os.path.join(str(code), 'make_twr_problem.py'), *args, '--out', str(out),
+                            '--log', str(tmp_path / f'{out.name}.log')], capture_output=True, text=True)
+        assert r.returncode == 0, r.stdout + r.stderr + open(tmp_path / f'{out.name}.log').read()
+    skip = {'twr_model.py', 'reference_model.py', 'fitted.py'}
+    for d in ('frame-3x2-realistic_s00', 'frame-3x2_s00'):
+        a, b = tmp_path / 'p_old' / d, tmp_path / 'p_new' / d
+        fa = sorted(str(p.relative_to(a)) for p in a.rglob('*') if p.is_file() and p.name not in skip)
+        fb = sorted(str(p.relative_to(b)) for p in b.rglob('*') if p.is_file() and p.name not in skip)
+        assert fa == fb and len(fa) > 10
+        for rel in fa:
+            assert (a / rel).read_bytes() == (b / rel).read_bytes(), f'{d}/{rel}'
+    # the folder alone remakes its references: its twr_model.py reads the fitted.py beside it
+    folder = tmp_path / 'p_new' / 'frame-3x2_s00'
+    assert (folder / 'fitted.py').read_bytes() == open(os.path.join(os.path.dirname(TWR), 'sine', 'pyloop',
+                                                                     'fitted.py'), 'rb').read()
+    code = 'import sys; sys.path.insert(0, "."); import twr_model; print(twr_model.FITTED_PATH)'
+    r = subprocess.run([sys.executable, '-I', '-c', code], cwd=str(folder), capture_output=True, text=True)
+    assert r.returncode == 0 and r.stdout.strip() == str(folder / 'fitted.py'), r.stderr

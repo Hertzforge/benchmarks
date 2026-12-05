@@ -15,8 +15,8 @@ a member not in the list that --out already holds is not made again, its scales 
 
 Checks at generation (a refusal stops the problem, the log says so, and the generation ends with a count): the
 structure matches its Random record; every mode's highest reachable frequency is under FS / 2 (the simulator's
-bound); the full-level forcing and the same 6 dB higher play to finite responses through
-`reference_model.simulate_level`; the references and the yardstick drive are finite. Seeds from 110 up are the
+bound); the full-level forcing and the same 6 dB higher play to finite responses as the engine's simulator plays
+them (`twr_model.simulate`: the fitted modal filters for the linear tier, else `reference_model.simulate_level`); the references and the yardstick drive are finite. Seeds from 110 up are the
 held-back structures: they are refused unless `--held-back` is given. The log's last line is
 `GENERATION END: <made> made, <refused> refused, of <n>`.
 """
@@ -83,6 +83,7 @@ def make(random_root, out_root, sid, kinds, refs, member_scales=None, held_back=
     shutil.copyfile(os.path.join(src, 'structure.json'), os.path.join(folder, 'structure.json'))
     shutil.copyfile(os.path.join(os.path.dirname(HERE), 'reference_model.py'), os.path.join(folder, 'reference_model.py'))
     shutil.copyfile(os.path.join(HERE, 'twr_model.py'), os.path.join(folder, 'twr_model.py'))
+    shutil.copyfile(tm.FITTED_PATH, os.path.join(folder, 'fitted.py'))
     member = tm.member_of(sid)
     refs_meta = {}
     for kind in kinds:
@@ -145,9 +146,11 @@ def make(random_root, out_root, sid, kinds, refs, member_scales=None, held_back=
                                held_out_rows=[int(i) for i in bench.held_out]),
                 grid=dict(fs_hz=tm.FS, frames=tm.N, pad_pre=tm.PAD_PRE, section=tm.SECTION, pad_post=tm.PAD_POST,
                           band_hz=list(tm.BAND)),
-                level_rule_in_time="reference_model.simulate_level: the structure's own rule, each mode's peak "
-                                   "follower of its running amplitude (decay exp(-1) in decay_cycles periods), each "
-                                   "play from rest",
+                level_rule_in_time=("fitted.py FittedModal: the linear tier, stepped by the simulator's fitted modal "
+                                    "filters, has no level rule; each play from rest" if tm.fitted.is_fitted(bench.st)
+                                    else "reference_model.simulate_level: the structure's own rule, each mode's peak "
+                                    "follower of its running amplitude (decay exp(-1) in decay_cycles periods), each "
+                                    "play from rest"),
                 full_level=dict(member=tm.member_of(sid),
                                 what='the scale at which the record\'s peak modal envelope moves the structure as far '
                                      'as the MIMO Random suite\'s full level (median over the article\'s modes in the '
@@ -178,8 +181,8 @@ def make_with_scale(bench, kind, ref, scale, member_name):
                              f'{d["info"]["scale"]!r} differ')
         return d
     rows = np.concatenate([bench.controls, bench.held_out])
-    run = rm.simulate_level(st, (u * scale).T, tm.FS, rows=rows)
-    run6 = rm.simulate_level(st, (u * scale * 10 ** (tm.OVER_DB / 20)).T, tm.FS, rows=bench.controls)
+    run = tm.simulate(st, (u * scale).T, tm.FS, rows=rows)
+    run6 = tm.simulate(st, (u * scale * 10 ** (tm.OVER_DB / 20)).T, tm.FS, rows=bench.controls)
     Y = run.outputs.T
     if not (np.all(np.isfinite(Y)) and np.all(np.isfinite(run6.outputs))):
         raise tm.Refused(f'{bench.name} {kind} {ref}: the full-level forcing or 6 dB over does not play to finite '
