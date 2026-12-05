@@ -25,6 +25,9 @@ which is then a work folder: a structure is made, its cases are written into --c
 deleted when its jobs are done. A member (twr_model.member_of) is made before the structures that take their scale
 from it, and kept until they are made, even when it has no jobs of its own. At most --resident structures with jobs
 left are on disk at once (2 by default); while the jobs on disk are fewer than the workers, the next structure is made.
+The structures are made with the frames interleaved: a --big-systems structure only while the big-system jobs on disk
+still to start are fewer than --big-at-once, enough to keep that cap busy, and otherwise the next structure of another
+frame, so the other workers are kept busy while big-system jobs remain.
 No structure is made while the free disk is under --min-free-make-gb (--min-free-gb when not given): the runs of the
 structures already made go on, and the batch then ends. A structure whose jobs are all scored is not made again
 unless a structure still to run takes its scale from it; a structure folder left by an earlier start that did not end
@@ -382,13 +385,23 @@ class Batch:
                    and (self.unstarted[s] or self.running[s]))
 
     def next_to_make(self):
+        """The next structure to make, the frames interleaved: a big system's structure only while the big-system jobs
+        on disk still to start are fewer than --big-at-once (enough to keep the big systems' cap busy, and no more),
+        else the first other structure in the order. A structure whose member is not yet made waits for it."""
+        big_left = sum(len(self.unstarted[s]) for s in self.order_s
+                       if self.state[s] in ('making', 'made') and system_of(s) in self.big)
+        want_big = big_left < self.a.big_at_once
+        first = None
         for s in self.order_s:
             if self.state[s] == 'waiting' and self.needed[s]:
                 m = tm.member_of(s)
                 if m in self.state and self.state[m] in ('waiting', 'making'):
-                    return None                    # its member first (it comes earlier in the order)
-                return s
-        return None
+                    continue                       # its member first (it comes earlier in the order)
+                if (system_of(s) in self.big) == want_big:
+                    return s
+                if first is None and want_big:
+                    first = s                      # no big system's structure may be made: the first other one
+        return first
 
     def pick(self):
         """The next task: ('make', s) or ('run', job), or None when nothing may start now."""
