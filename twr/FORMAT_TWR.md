@@ -383,6 +383,53 @@ comparison (b).
 - **Followed to a cause.** Every difference beyond these criteria is followed run by run to a
   cause. It is then either fixed in the loop or recorded as a known difference with its size.
 
+### The Second Agreement's Record
+
+The second agreement passed its lines on comparison (b). All 600 runs ended; the runner's turn
+proof held on all 120 `hf_ideal` runs, to a relative 1.3e-10 at most, and every `hf_ideal` run
+held the same identification as its `hf_own` run.
+
+| Comparison | Same outcome class | Median absolute error difference | Agree on outcome | Agree on readings |
+|---|---|---|---|---|
+| (b) `hf_own` / `py_given` | 119 of 120 (99.2 percent): inside | 0.001 dB: inside | 119 | 110 |
+| (a) `hf_ideal` / `py_mguard` | 120 of 120 | 0.001 dB | 118 | 105 |
+| As screened `hf_own` / `py_own` | 111 of 120 (92.5 percent) | 0.276 dB | 100 | 49 |
+
+- **Proof pairs.** Three of the ten held to a relative 1e-5: the three jointed 6x6 structures.
+  The proof pairs found two rules the loop did not restate, and the loop now restates both:
+  - The engine leaves a rung from its last play corrected once more by the law, or from an
+    earlier best play with that play's drive as it was played.
+  - The engine holds a control on the hypotenuse of its unreachable share and its untrusted
+    share, not on the unreachable share alone.
+
+  The other seven have the same outcome class. Six have the same plays, and their per-control
+  errors differ from the runner's by a relative 1e-5 to 3.6e-4. The cause of this residue is not
+  found. It is about a thousand times under any reading's tolerance. On the 24x12 structure, the runner missed three
+  law calls over their time budget, and a missed call replays the last drive. The loop has no
+  budget, so it played one play fewer. This depends on the machine's load; the sample's runner
+  arms missed no call.
+- **(b).** One pair differs on outcome: a `paired` Field case on a strong 12x6 structure. The
+  judged errors are the same on all three plays. The runner ends it as diverged, and the loop ends
+  it at its envelope watch, which acts first in the loop. The loop's three noise seeds all end it
+  the same way, so the difference is not noise-sized. Its cause is that the loop's envelope watch
+  is not the runner's: the runner judges the running mean against the target, with a band scaled
+  to the target's envelope peak and widened under widened holds. The difference is recorded,
+  with these margins: rises of 45.56 and 77.33 percent, and a last-to-best ratio of 2.581, in
+  both producers.
+- **(a).** Two `gradient` pairs have the same outcome class (`rung_not_left`), but the runner
+  played 2 plays and the loop 6 and 8. The loop counts a play as limited when the law's own
+  6 dB growth clamp acts, and a limited play does not plateau. The runner counts only its own
+  guards' limits. The difference is recorded.
+- **Readings.** On (b), the readings that most often differ are the largest drive peak (7 pairs,
+  mostly the `gradient` pairs' extra plays) and the global error (3). The other misses are 2 pairs
+  each.
+- **As screened.** Nine pairs differ in class. Four are linear 12x6 cases that the runner passed
+  and the loop did not. Two are `paired` cases where the loop's own model put the first drive
+  over the bound. These come from the identification, and they carry no line.
+
+The second agreement passed, so a result of the Python loop may back a claim about a law that
+exists only in Python. The results of the five built-in laws remain the shipped engine's only.
+
 ## 9. The Python Loop
 
 `pyloop/run_case.py` runs one case and writes `mtwr-run/1`: every common key, and of the engine's
