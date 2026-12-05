@@ -268,19 +268,22 @@ def test_references_equal_the_testbeds_bit_for_bit():
                     reason='needs TWR_PROBLEMS, MTWR_TESTBED_CACHE and TWR_RANDOM')
 def test_an_untapered_reference_equals_the_testbeds_bit_for_bit():
     """One reference made again before the taper, on every frame, equal to the testbed's to the last bit: the first
-    generated problem sized on its own (no member) that the cache holds, its first reference."""
+    generated problem sized on its own (no member) that the cache holds, its first reference, compared with the cache
+    file made on the problem's own step."""
     for pj in sorted(glob.glob(os.path.join(PROBLEMS, '*', 'problem.json'))):
         meta = json.load(open(pj))
-        name = os.path.basename(os.path.dirname(pj))
+        folder = os.path.dirname(pj)
+        name = os.path.basename(folder)
         if tm.member_of(name) is not None:
             continue
+        st = tm.load(folder).st
         for key in meta['references']:
-            hits = glob.glob(os.path.join(TESTBED_CACHE, f"{name}_{key}_{meta['structure']['sha256'][:12]}_*.npz"))
-            if not hits:
+            hit = _testbed_reference(name, key, meta, st, TESTBED_CACHE)
+            if hit is None:
                 continue
             kind, ref = key.rsplit('_', 1)
             d = tm.make(tm.load(os.path.join(RANDOM, name)), kind, ref)
-            z = np.load(hits[0], allow_pickle=True)
+            z = np.load(hit, allow_pickle=True)
             for k in ('R', 'R_held_out', 'R_reach'):
                 assert np.array_equal(d[k], z[k]), (name, key, k)
             return
