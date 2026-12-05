@@ -387,13 +387,15 @@ comparison (b).
 
 The second agreement passed its lines on comparison (b). All 600 runs ended; the runner's turn
 proof held on all 120 `hf_ideal` runs, to a relative 1.3e-10 at most, and every `hf_ideal` run
-held the same identification as its `hf_own` run.
+held the same identification as its `hf_own` run. The loop's 360 runs were made again after the
+two loop fixes below, on the same problems; the runner's 240 runs stand. The table is the second
+run's.
 
 | Comparison | Same outcome class | Median absolute error difference | Agree on outcome | Agree on readings |
 |---|---|---|---|---|
-| (b) `hf_own` / `py_given` | 119 of 120 (99.2 percent): inside | 0.001 dB: inside | 119 | 110 |
-| (a) `hf_ideal` / `py_mguard` | 120 of 120 | 0.001 dB | 118 | 105 |
-| As screened `hf_own` / `py_own` | 111 of 120 (92.5 percent) | 0.276 dB | 100 | 49 |
+| (b) `hf_own` / `py_given` | 120 of 120 (100 percent): inside | 0.0005 dB: inside | 120 | 117 |
+| (a) `hf_ideal` / `py_mguard` | 120 of 120 | 0.0006 dB | 120 | 113 |
+| As screened `hf_own` / `py_own` | 111 of 120 (92.5 percent) | 0.245 dB | 100 | 55 |
 
 - **Proof pairs.** Three of the ten held to a relative 1e-5: the three jointed 6x6 structures.
   The proof pairs found two rules the loop did not restate, and the loop now restates both:
@@ -404,25 +406,26 @@ held the same identification as its `hf_own` run.
 
   The other seven have the same outcome class. Six have the same plays, and their per-control
   errors differ from the runner's by a relative 1e-5 to 3.6e-4. The cause of this residue is not
-  found. It is about a thousand times under any reading's tolerance. On the 24x12 structure, the runner missed three
-  law calls over their time budget, and a missed call replays the last drive. The loop has no
-  budget, so it played one play fewer. This depends on the machine's load; the sample's runner
-  arms missed no call.
-- **(b).** One pair differs on outcome: a `paired` Field case on a strong 12x6 structure. The
-  judged errors are the same on all three plays. The runner ends it as diverged, and the loop ends
-  it at its envelope watch, which acts first in the loop. The loop's three noise seeds all end it
-  the same way, so the difference is not noise-sized. Its cause is that the loop's envelope watch
-  is not the runner's: the runner judges the running mean against the target, with a band scaled
-  to the target's envelope peak and widened under widened holds. The difference is recorded,
-  with these margins: rises of 45.56 and 77.33 percent, and a last-to-best ratio of 2.581, in
-  both producers.
-- **(a).** Two `gradient` pairs have the same outcome class (`rung_not_left`), but the runner
-  played 2 plays and the loop 6 and 8. The loop counts a play as limited when the law's own
-  6 dB growth clamp acts, and a limited play does not plateau. The runner counts only its own
-  guards' limits. The difference is recorded.
-- **Readings.** On (b), the readings that most often differ are the largest drive peak (7 pairs,
-  mostly the `gradient` pairs' extra plays) and the global error (3). The other misses are 2 pairs
-  each.
+  found. It is about a thousand times under any reading's tolerance. On the 24x12 structure, the
+  runner missed three law calls over their time budget, and a missed call replays the last drive.
+  The loop has no budget, so it played one play fewer. This depends on the machine's load; the
+  sample's runner arms missed no call. The 24x12 case is reported in the benchmark paper as a
+  finding: on big structures the engine's result depends on the machine's speed, because the 4 s
+  law-call budget is wall-clock time.
+- **(b).** Every pair has the same outcome class. In the first run one pair differed: a
+  `paired` Field case on a strong 12x6 structure, with the same judged errors on all three plays.
+  The runner ended it as diverged, and the loop at its envelope watch, which was not the runner's.
+  The loop now keeps the runner's watch (section 9), and the pair ends as diverged in both.
+- **(a).** Every pair agrees on outcome. In the first run two `gradient` pairs did not: the runner
+  played 2 plays and the loop 6 and 8, because the loop counted a play as limited when the law's
+  own 6 dB growth clamp acted, and a limited play does not plateau. The loop now counts a clamp
+  only where the guard's limit is tighter than the law's own, as the runner does.
+- **What the second run changed.** Only the runs the two fixes touch: 9 of `py_given`, 8 of
+  `py_mguard` and 8 of `py_own`. Each is now a `gradient` run with the runner's plays, or the
+  `paired` case above, with the runner's class. No other loop run changed.
+- **Readings.** On (b), three pairs miss a reading, all `followed` Field cases on 6x6 structures:
+  two in the error readings, by 0.64 to 2.17 dB, and one in the global error, by 0.504 dB against
+  its 0.5 dB line. On (a), seven pairs miss a reading.
 - **As screened.** Nine pairs differ in class. Four are linear 12x6 cases that the runner passed
   and the loop did not. Two are `paired` cases where the loop's own model put the first drive
   over the bound. These come from the identification, and they carry no line.
@@ -480,7 +483,15 @@ Where the engine's behavior is stated, the loop follows it:
 - **The rung rule's details.** As the engine's `rung_step`. The divergence end is checked before
   the pass. A rung below full level is left on a plateau, `0.95 prior < e <= 1.05 prior` with
   `prior` the best error before the last play, or as still improving at its last play. Either
-  needs that no growth limit acted on the step that made the last drive.
+  needs that no growth limit acted on the step that made the last drive. A clamp counts only
+  where the guard's limit is tighter than the law's own; a clamp at the law's own limit is the
+  law's, and the engine does not count it.
+- **The envelope watch.** Each control's response and its target (the reachable reference for a
+  control judged against it, else the reference) are each taken about their running means over
+  the play so far. The abort band is the guard's fraction of the target's peak about its mean,
+  never more than the reference's. A control trips at the guard's count of samples in a row over
+  the band. The earliest trip ends the run as `tripped` (`envelope`), and the run file's end
+  detail names its control and frame.
 - **The bound on leaving a rung.** A lower rung is left only when its best play's worst error is
   at most 5 times the gate.
 - **Trust.** A line is trusted where its coherence is at or over the floor.
