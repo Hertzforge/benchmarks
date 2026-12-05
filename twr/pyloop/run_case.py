@@ -25,7 +25,8 @@ How the case maps onto the loop (`harness.run`):
   judged against the prediction's reachable reference, the others against the reference). The engine's first-drive
   check is the loop's (`harness.first_drive_ratio`; 2 under `default`, 10 under `widened`): a first drive over it ends
   the run before any play, `law_fault`. The rung rule takes the
-  engine's details: its divergence checked before the pass, and its plateau (`harness.stall_decision(engine=True)`);
+  engine's details: its divergence checked before the pass, its plateau (`harness.stall_decision(engine=True)`), and
+  a rung left from its last play handing on that play's drive corrected by the law;
 - the identification is the loop's simulated random identification at 12 dB under the reference (`--ident random`,
   the default; the first rung's level), the exact small-signal model (`--ident small_signal`), or the model an engine
   run gave its law (`--ident <engine run folder>`, a run written with the runner's `--write-model`; `engine_model`);

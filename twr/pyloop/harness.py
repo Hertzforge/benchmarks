@@ -270,8 +270,10 @@ def run(bench, law, reference, ideal, model, guard='widened', seed=11, carry_sta
     place of `judge` (the readings stay against `judge`, else the reference): the engine judges a control against the
     reachable reference of its own prediction when it is judged reachable.
     `engine_rules`: the engine's details where they differ from the testbed's (the runner's FORMAT_RUN.md): the rung
-    rule's divergence is checked before the pass, the plateau as `stall_decision(engine=True)`, and the held-out
-    gauges carry the measurement noise as the controls do (a stream of their own, so the controls' noise is the same).
+    rule's divergence is checked before the pass, the plateau as `stall_decision(engine=True)`, a rung left from its
+    last play (a pass, or a plateau or a leave as improving whose best play is the last) hands on that play's drive
+    corrected by the law (one more law call, as the engine's rung step), and the held-out gauges carry the
+    measurement noise as the controls do (a stream of their own, so the controls' noise is the same).
     `guard_model`: the identification the prediction (the yardstick, the reachable share) and the first-drive check
     are formed from, in place of `model` (which the law is still built on): the engine's measured model when the law
     is given another. `turn`: the engine's alignment, in samples (0 or more): every play's response (controls and
@@ -483,6 +485,24 @@ def run(bench, law, reference, ideal, model, guard='widened', seed=11, carry_sta
             capped.append(bool(ls) and (ls.get('clamped_lines', 0) > 0 or ls.get('peak_scale_min', 1.0) < 1.0))
             out['plays'].append(row)
         last_capped = capped[-1]   # a rung left on a pass hands on the drive it last played
+        corrected = False
+        if (engine_rules and end == 'completed' and ri < len(ladder) - 1 and not getattr(law, 'yardstick', False)
+                and (passed or (stalled and int(np.argmin(worst_hist)) == len(worst_hist) - 1))):
+            # the engine leaves a rung from its best play; when that is the rung's last play, the law corrects it as
+            # ever, and the next rung starts from the corrected drive
+            try:
+                D, t = laws.timed(law.iterate, dict(reference=reference, response=Y, drive=D, rung_db=rung,
+                                                    index=k + 1))
+                corrected = True
+            except lm.Refusal as ex:
+                end, detail = 'refused', str(ex)
+            else:
+                row = out['plays'][-1]
+                row['law_s'] = t
+                ls = getattr(law, 'last_step', None)
+                if ls:
+                    row.update(ls)
+                last_capped = bool(ls) and (ls.get('clamped_lines', 0) > 0 or ls.get('peak_scale_min', 1.0) < 1.0)
         rr = dict(rung_db=rung, plays=plays_here, passed=passed)
         if ladder_rule == 'stall':
             rr['left'] = 'pass' if passed else (decision if stalled else None)
@@ -493,7 +513,7 @@ def run(bench, law, reference, ideal, model, guard='widened', seed=11, carry_sta
                 rr['best_play'] = jb + 1
                 if stalled or end == 'diverged':
                     best_row = rows_here[jb]
-                if stalled:         # the next rung starts from the rung's best play's drive
+                if stalled and not corrected:     # the next rung starts from the rung's best play's drive
                     D = drives[jb]
                     last_capped = capped[jb]
         out['rungs'].append(rr)

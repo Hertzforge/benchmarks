@@ -523,3 +523,48 @@ def test_a_field_run_reports_what_the_pass_judges(tiny_cases, tmp_path):
     for p in r['plays']:
         assert p['passed'] == (max(p['engine_rms_error_pct']) <= 10.0)
     assert any(p['engine_rms_error_pct'] != p['rms_error_pct'] for p in r['plays'])
+
+
+def _leaving(engine_rules, gate, noise_rel=0.0, seed=11):
+    import types
+    from pyloop import ident
+    st = fitted_structure()
+    bench = types.SimpleNamespace(st=st, controls=np.array([0, 1, 2]), n=3, m=2, name='t', tier='none', frame='',
+                                  sha256='0')
+    model = ident.small_signal(bench, 8192.0)
+    R = 0.01 * np.random.default_rng(1).standard_normal((3, 8192))
+    return harness.run(bench, laws.make('matrix'), R, None, model, guard='runner_widened', ladder=(-6.0, 0.0),
+                       max_plays=3, gate=gate, noise_rel=noise_rel, seed=seed, engine_rules=engine_rules)
+
+
+def _drive_at_full(p):
+    return np.array(p['drive_rms_v']) / 10 ** (p['rung_db'] / 20)
+
+
+@pytest.mark.parametrize('gate,left,last', [(0.95, 'pass', 0), (0.10, 'plateau', 1)])
+def test_the_engine_leaves_a_rung_from_its_last_play_corrected_by_the_law(gate, left, last):
+    """The engine leaves a rung from its best play; when that is the last play (a pass, or a plateau or a leave as
+    improving at the last play), the law corrects it as ever and the next rung starts from the corrected drive
+    (the engine's rung step: "The best play the last: the law corrects it as ever"). The testbed's rule hands on the
+    drive played. (The tiny structure's three controls on two drives: a random reference is out of reach, so at the
+    10 percent gate the first rung is left on a plateau at its second play, its best.)"""
+    out = _leaving(True, gate)
+    assert out['rungs'][0]['left'] == left and out['rungs'][0].get('best_play', 1) == last + 1
+    lp, nx = out['plays'][last], out['plays'][last + 1]
+    assert lp['rung_db'] == -6.0 and nx['rung_db'] == 0.0
+    assert lp['law_s'] is not None                                     # the law was called on the rung's last play
+    assert np.max(np.abs(_drive_at_full(nx) / _drive_at_full(lp) - 1)) > 1e-6
+    out = _leaving(False, gate)
+    lp, nx = out['plays'][last], out['plays'][last + 1]
+    assert lp['law_s'] is None and nx['rung_db'] == 0.0
+    assert np.max(np.abs(_drive_at_full(nx) / _drive_at_full(lp) - 1)) < 1e-9
+
+
+def test_the_engine_leaves_a_rung_from_an_earlier_best_play_as_it_was_played():
+    """A plateau whose best play is not the last (noise makes the second play a little worse): the next rung starts
+    from the best play's drive as it was played, and the law is not called again."""
+    out = _leaving(True, 0.10, noise_rel=0.01, seed=9)
+    assert out['rungs'][0]['left'] == 'plateau' and out['rungs'][0]['best_play'] == 1
+    best, last, nx = out['plays'][0], out['plays'][1], out['plays'][2]
+    assert last['law_s'] is None and nx['rung_db'] == 0.0
+    assert np.max(np.abs(_drive_at_full(nx) / _drive_at_full(best) - 1)) < 1e-9
