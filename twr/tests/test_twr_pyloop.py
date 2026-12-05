@@ -593,3 +593,42 @@ def test_the_engine_leaves_a_rung_from_an_earlier_best_play_as_it_was_played():
     best, last, nx = out['plays'][0], out['plays'][1], out['plays'][2]
     assert last['law_s'] is None and nx['rung_db'] == 0.0
     assert np.max(np.abs(_drive_at_full(nx) / _drive_at_full(best) - 1)) < 1e-9
+
+
+def _clamping(law, guard_limits):
+    """The tiny structure on a reachable reference, so the law's step is large enough for its growth clamp to act."""
+    import types
+    from pyloop import ident, stepper
+    st = fitted_structure()
+    bench = types.SimpleNamespace(st=st, controls=np.array([0, 1, 2]), n=3, m=2, name='t', tier='none', frame='',
+                                  sha256='0')
+    model = ident.small_signal(bench, 8192.0)
+    R = stepper.simulate_level(st, np.random.default_rng(1).standard_normal((2, 8192)).T, 8192.0,
+                               rows=bench.controls).outputs.T
+    guard = 'runner_widened'
+    if guard_limits is not None:
+        harness.GUARDS['_tight'] = dict(harness.GUARDS['runner_widened'], limits=guard_limits)
+        guard = '_tight'
+    try:
+        return harness.run(bench, laws.make(law), R, None, model, guard=guard, ladder=(-6.0, 0.0), max_plays=6,
+                           gate=0.05, noise_rel=0.0, seed=11, engine_rules=True, law_limits=harness.LAW_LIMITS[law])
+    finally:
+        harness.GUARDS.pop('_tight', None)
+
+
+def test_a_play_is_limited_only_when_the_guards_cap_is_tighter_than_the_laws_own():
+    """The engine caps the law's answer by its own limits after the law has clamped it by the law's own, and marks
+    the play limited only when its cap acts (run.rs, `guarded`: `!c.used || !c.limited_by.is_empty()`). `gradient`
+    clamps at its own 6 dB; under `widened` the engine's cap is 120 dB, so the clamp is the law's: the play it made
+    is not limited, and the rung is left on a plateau at its second play. Under a guard of 3 dB, tighter than the
+    law's own, the clamp is the guard's and the play is limited."""
+    out = _clamping('gradient', None)
+    assert out['plays'][0]['clamped_lines'] > 0                       # the law's own clamp acted on the step
+    assert not any(p['limited'] for p in out['plays'])
+    assert out['rungs'][0]['left'] == 'plateau' and out['rungs'][0]['plays'] == 2
+    out = _clamping('gradient', (3.0, 3.0, 40.0))
+    assert out['plays'][0]['clamped_lines'] > 0 and out['plays'][1]['limited']
+    assert out['rungs'][0]['left'] is None
+    assert harness.step_limited(dict(clamped_lines=0, peak_scale_min=0.9), (3.0, 3.0, 40.0), (6.0, 6.0, 40.0), True)
+    assert not harness.step_limited(dict(clamped_lines=0, peak_scale_min=0.9), (3.0, 9.0, 40.0), (6.0, 6.0, 40.0),
+                                    True)

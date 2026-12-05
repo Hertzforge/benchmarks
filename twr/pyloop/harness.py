@@ -156,6 +156,22 @@ def limits_of(guard, law_limits=None):
     return lm.GrowthLimits(a, b, c, check=False)
 
 
+def step_limited(ls, guard_limits, law_limits=None, engine=False):
+    """Whether a growth cap acted on the step the law just made (`ls`, its `last_step`). The testbed's: the law's
+    clamp acted. The engine's (`engine`): the engine caps the law's answer by its own limits, after the law has
+    clamped it by the law's own (`guard_answer`), and marks the play limited only when that cap acts (its rung step's
+    `guarded`: `!c.used || !c.limited_by.is_empty()`). The loop gives the law the tighter of the two
+    (`limits_of`), so a clamp of the line cap or the peak cap is the engine's only when the guard's limit in that cap
+    is tighter than the law's own; a clamp at the law's own limit is the law's."""
+    if not ls:
+        return False
+    line, peak = ls.get('clamped_lines', 0) > 0, ls.get('peak_scale_min', 1.0) < 1.0
+    if engine and law_limits is not None:
+        line = line and guard_limits[0] < law_limits[0]
+        peak = peak and guard_limits[1] < law_limits[1]
+    return bool(line or peak)
+
+
 def run_length_over(mask, k):
     """Per row: True where `mask` holds for at least k consecutive samples."""
     if mask.shape[1] < k:
@@ -482,7 +498,7 @@ def run(bench, law, reference, ideal, model, guard='widened', seed=11, carry_sta
             ls = getattr(law, 'last_step', None)
             if ls:
                 row.update(ls)
-            capped.append(bool(ls) and (ls.get('clamped_lines', 0) > 0 or ls.get('peak_scale_min', 1.0) < 1.0))
+            capped.append(step_limited(ls, g['limits'], law_limits, engine_rules))
             out['plays'].append(row)
         last_capped = capped[-1]   # a rung left on a pass hands on the drive it last played
         corrected = False
@@ -502,7 +518,7 @@ def run(bench, law, reference, ideal, model, guard='widened', seed=11, carry_sta
                 ls = getattr(law, 'last_step', None)
                 if ls:
                     row.update(ls)
-                last_capped = bool(ls) and (ls.get('clamped_lines', 0) > 0 or ls.get('peak_scale_min', 1.0) < 1.0)
+                last_capped = step_limited(ls, g['limits'], law_limits, engine_rules)
         rr = dict(rung_db=rung, plays=plays_here, passed=passed)
         if ladder_rule == 'stall':
             rr['left'] = 'pass' if passed else (decision if stalled else None)
