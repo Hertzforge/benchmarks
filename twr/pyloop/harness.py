@@ -5,7 +5,7 @@ The ladder (the product's TWR defaults, `crates/hertzforge-twr`): rungs at -12, 
 at most 10 percent of its reference's rms about the mean; a rung not passed in 8 plays ends the
 run (the product's gate fail aborts); a passed rung hands its drive to the next rung unchanged
 (the product carries the converged drive forward). A play: the law's full-level drive times the
-rung's factor is stepped through the structure (`stepper.simulate_level`, at the control rows),
+rung's factor is stepped through the structure (`stepper.simulate_level`, at the control rows; the `stepper` module),
 from rest unless `carry_state`, Gaussian measurement noise is added at sigma = 1e-3 x the
 full-level reference's rms over all controls (rng `default_rng([seed, 1])`, the Shock suite's
 convention), and the response divided by the factor is what the law is given.
@@ -55,9 +55,7 @@ import time
 
 import numpy as np
 
-from . import ident, lawmath as lm, laws, rm
-
-stepper = rm                 # the reference model's own stepper (the testbed's compiled one equals it to the last bit)
+from . import ident, lawmath as lm, laws, rm, stepper   # stepper: the runner's simulator's step
 
 LADDER_DB = (-12.0, -9.0, -6.0, -3.0, 0.0)
 MAX_PLAYS = 8
@@ -82,28 +80,34 @@ def diverging(errors, fraction=PLATEAU_FRACTION):
     return e[-1] > DIVERGE_RATIO * min(e)
 
 
-def first_drive_ratio(grid, fs, band_hz, weights, D, reference):
-    """The engine's first-drive check (the runner's FORMAT_RUN.md, "The first drive's check"): the model's response at
-    the controls to the full-level first drive, on the record's lines in the band the model is trusted on, its peak
-    over the reference's peak, the largest over the controls."""
-    p = lm.Prepared(grid, fs, band_hz, weights)
+def first_drive_ratios(grid, fs, D, reference):
+    """Each control's first-drive ratio, as `first_drive_ratio` reads it (a list, as the engine's)."""
     N = reference.shape[1]
-    k, _, H, _, _ = p.lines_of(N)
-    Yk = np.einsum('lcr,rl->cl', H, np.fft.rfft(D, axis=1)[:, k])
-    Y = np.zeros((reference.shape[0], N // 2 + 1), complex)
-    Y[:, k] = Yk
+    f = np.arange(N // 2 + 1) * fs / N
+    Y = np.einsum('lcr,rl->cl', grid.response_at(f), np.fft.rfft(D, axis=1))
     y = np.fft.irfft(Y, N, axis=1)
-    rp = np.max(np.abs(reference), axis=1)
-    return float(np.max(np.max(np.abs(y), axis=1) / np.where(rp > 0, rp, np.inf)))
+    pr = np.max(np.abs(reference - reference.mean(axis=1, keepdims=True)), axis=1)
+    py = np.max(np.abs(y - y.mean(axis=1, keepdims=True)), axis=1)
+    return np.where(pr > 0, py / np.where(pr > 0, pr, 1.0), 0.0)
+
+
+def first_drive_ratio(grid, fs, band_hz, weights, D, reference):
+    """The engine's first-drive check (the runner's `first_drive_ratios`): the model's response at the controls to the
+    full-level first drive, on every line of the record (0 to half the rate), every element of the model taken as
+    trusted and read as the law math reads it (`ModelGrid.response_at`); each control's peak about the mean over its
+    reference's peak about the mean (0 for a flat reference); the largest over the controls. `band_hz` and `weights`
+    are not used: the engine's check reads neither."""
+    return float(np.max(first_drive_ratios(grid, fs, D, reference)))
 
 
 def stall_decision(errors, capped, top, max_plays=MAX_PLAYS, fraction=PLATEAU_FRACTION, engine=False):
     """The stall rule after a play not passed. `errors`: the worst control's rms error of each
     play at this rung so far (the last is the play just made); `capped[i]`: whether a growth cap
     acted on the step that made play i's drive (same length); `top`: this is full level.
-    `engine`: the engine's form of the plateau (the runner's FORMAT_RUN.md, "The rung rule's details" (b) and (c)): no
-    growth cap acted on the step that made the last drive (the testbed asks it of the last two), and a change of
-    exactly the fraction is not a plateau (the testbed's is).
+    `engine`: the engine's form (its `rung_step`): the plateau and the leave as improving both ask that no growth cap
+    acted on the step that made the last drive (the testbed asks the plateau of the last two and the leave of none),
+    and the plateau is (1 - fraction) prior < e <= (1 + fraction) prior, prior the best before the last (the testbed's
+    takes both ends).
     Returns 'diverged', 'plateau', 'improving', 'exhausted' or None (play on)."""
     e = list(errors)
     best = min(e)
@@ -111,11 +115,12 @@ def stall_decision(errors, capped, top, max_plays=MAX_PLAYS, fraction=PLATEAU_FR
         return 'diverged'
     if not top and len(e) >= PLATEAU_MIN_PLAYS:
         prior = min(e[:-1])
-        near = abs(e[-1] - prior) < fraction * prior if engine else abs(e[-1] - prior) <= fraction * prior
+        near = ((1.0 - fraction) * prior < e[-1] <= (1.0 + fraction) * prior if engine
+                else abs(e[-1] - prior) <= fraction * prior)
         if near and not capped[-1] and (engine or not capped[-2]):
             return 'plateau'
     if len(e) >= max_plays:
-        return 'improving' if (not top and e[-1] == best) else 'exhausted'
+        return 'improving' if (not top and e[-1] == best and not (engine and capped[-1])) else 'exhausted'
     return None
 
 
@@ -236,7 +241,7 @@ def run(bench, law, reference, ideal, model, guard='widened', seed=11, carry_sta
         band_hz=(20.0, 2000.0), fs=8192.0, ladder=LADDER_DB, max_plays=MAX_PLAYS, gate=GATE, noise_rel=NOISE_REL,
         models=None, spectral=False, ladder_rule='stall', stall_fraction=0.05, judge=None, held_out=None,
         exposure_section=None, law_limits=None, amp_gain=None, rung_leave_max=None, keep_last=False, decide=None,
-        engine_rules=False):
+        engine_rules=False, guard_model=None, turn=0):
     """One law through the ladder. `reference` (n, frames) at full level; `ideal` its ideal drive
     or None; `model` the identification dict (ident.small_signal / random_h1). `noise_rel` the
     measurement noise's sigma over the full-level reference's rms (0 for none). Returns a small
@@ -267,6 +272,11 @@ def run(bench, law, reference, ideal, model, guard='widened', seed=11, carry_sta
     `engine_rules`: the engine's details where they differ from the testbed's (the runner's FORMAT_RUN.md): the rung
     rule's divergence is checked before the pass, the plateau as `stall_decision(engine=True)`, and the held-out
     gauges carry the measurement noise as the controls do (a stream of their own, so the controls' noise is the same).
+    `guard_model`: the identification the prediction (the yardstick, the reachable share) and the first-drive check
+    are formed from, in place of `model` (which the law is still built on): the engine's measured model when the law
+    is given another. `turn`: the engine's alignment, in samples (0 or more): every play's response (controls and
+    held-out gauges, with their noise) is advanced by `turn` samples, the record followed by `turn` samples at rest
+    and read from sample `turn`, as the engine judges a play aligned by its measured lag.
     `keep_last`: keep the last play's arrays as played at its rung in `out['last_arrays']` (dict rung_db, controls
     with their noise, held_out, drives in amplifier volts), for a run file's record."""
     if ladder_rule not in ('pass', 'stall'):
@@ -275,14 +285,18 @@ def run(bench, law, reference, ideal, model, guard='widened', seed=11, carry_sta
     n, m = bench.n, bench.m
     w = np.ones(n) if weights is None else np.asarray(weights, float)
     grid = lm.ModelGrid(model['df_hz'], model['H'], model['trusted'])
+    ggrid = grid if guard_model is None else lm.ModelGrid(guard_model['df_hz'], guard_model['H'], guard_model['trusted'])
+    turn = int(turn)
+    if turn < 0:
+        raise ValueError(f'turn {turn}: the engine\'s alignment is never negative')
     rng = np.random.default_rng([seed, 1])
-    rng_h = np.random.default_rng([seed, 2])
+    rng_h = np.random.default_rng([seed, 3])   # its own stream: [seed, 2] is the identification's
     sigma = noise_rel * float(np.sqrt(np.mean(reference ** 2)))
     J = reference if judge is None else np.asarray(judge, float)
     rows = bench.controls if held_out is None else np.concatenate([bench.controls, np.asarray(held_out['rows'])])
     setup = laws.Setup(grid, fs, band_hz, w, reference, limits_of(g, law_limits), ident_kind=model['kind'], ideal=ideal,
                        coherence=model.get('coherence'), noise_sigma=sigma)
-    pred = lm.predict(grid, fs, band_hz, w, reference)
+    pred = lm.predict(ggrid, fs, band_hz, w, reference)
     yard = ideal if ideal is not None else pred['first_drive']
     amp_gain = float(np.max(np.abs(yard))) if amp_gain is None else float(amp_gain)   # structure V per amplifier V
     ref_peak = np.max(np.abs(reference - reference.mean(axis=1, keepdims=True)), axis=1)
@@ -305,8 +319,10 @@ def run(bench, law, reference, ideal, model, guard='widened', seed=11, carry_sta
     out['seed_s'] = t
     fdr = g.get('first_drive_ratio')
     if fdr is not None:
-        r1 = first_drive_ratio(grid, fs, band_hz, w, D, reference)
+        rs = first_drive_ratios(ggrid, fs, D, reference)
+        r1 = float(np.max(rs))
         out['first_drive_ratio'] = r1
+        out['first_drive_ratios'] = rs.tolist()
         if not r1 <= fdr:
             out.update(end='first_drive', end_detail=f'the first drive\'s predicted response peak is {r1:.4g} times '
                                                      f'the reference\'s, over the bound {fdr:g}')
@@ -348,6 +364,8 @@ def run(bench, law, reference, ideal, model, guard='widened', seed=11, carry_sta
             sim = stepper.simulate_level(bench.st, Dp.T, fs, rows=rows, state=state if carry_state else None)
             if carry_state:
                 state = sim.state
+            if turn:
+                sim.outputs = np.concatenate([sim.outputs, np.zeros((turn, sim.outputs.shape[1]))])[turn:turn + reference.shape[1]]
             Yh = sim.outputs.T[n:] if held_out is not None else None
             if Yh is not None and engine_rules:
                 Yh = Yh + sigma * rng_h.standard_normal(Yh.shape)
@@ -390,7 +408,10 @@ def run(bench, law, reference, ideal, model, guard='widened', seed=11, carry_sta
                                        if bench.st.rules is not None else None),
                        envelope_alarm_controls=alarm)
             row['worst_rms_err_pct'] = 100 * (max(rd['rms_err_pct']) / 100)
-            worst = (max(rd['rms_err_pct']) if decide is None else max(readings(decide, Y, w)['rms_err_pct'])) / 100
+            decided = rd['rms_err_pct'] if decide is None else readings(decide, Y, w)['rms_err_pct']
+            worst = max(decided) / 100
+            row['decided_rms_err_pct'] = list(decided)
+            row['limited'] = bool(capped[k])
             if decide is not None:
                 row['decided_worst_rms_err_pct'] = 100 * worst
             if g['envelope_abort'] is not None and np.any(

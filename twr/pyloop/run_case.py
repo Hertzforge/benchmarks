@@ -2,7 +2,7 @@
 runner writes (the runner's FORMAT_RUN.md), so one scorer reads both producers.
 
     python twr/pyloop/run_case.py <case.json> --root <problem root> --out <run dir> [--record]
-        [--ident random|small_signal]
+        [--ident random|small_signal|<engine run>] [--guard-ident <engine run>] [--noise-seed N]
 
 What this producer writes: every key the format marks common; of the engine's keys, `plays[k].kind` and
 `plays[k].passed`, and its own `identification` and `prediction` (the Python loop's, not the engine's, named by
@@ -27,7 +27,14 @@ How the case maps onto the loop (`harness.run`):
   the run before any play, `law_fault`. The rung rule takes the
   engine's details: its divergence checked before the pass, and its plateau (`harness.stall_decision(engine=True)`);
 - the identification is the loop's simulated random identification at 12 dB under the reference (`--ident random`,
-  the default; the first rung's level), or the exact small-signal model (`--ident small_signal`).
+  the default; the first rung's level), the exact small-signal model (`--ident small_signal`), or the model an engine
+  run gave its law (`--ident <engine run folder>`, a run written with the runner's `--write-model`; `engine_model`);
+- `--guard-ident <engine run folder>`: the prediction, the hold, the judged reachable reference and the first-drive
+  check are formed from that run's model, the law still built on `--ident`'s (turned into the engine's alignment);
+- under either engine run, the plays take the engine's alignment: each play's response is advanced by the run's
+  `delay_turn_samples` (`harness.run`'s `turn`), and an engine model is taken as written;
+- `--noise-seed` replaces the case's noise seed (the second agreement's noise spread);
+- the structure is stepped as the runner's simulator steps it (`stepper`): the linear tier by its fitted filters.
 
 Exit status as the runner's: 0 the run reached the end of its ladder, 1 it ended any other way, 2 the case was
 refused (nothing is written).
@@ -47,7 +54,7 @@ if TWR not in sys.path:
     sys.path.insert(0, TWR)
 if os.path.dirname(TWR) not in sys.path:
     sys.path.insert(0, os.path.dirname(TWR))
-from pyloop import harness, ident, laws, lawmath as lm, rm  # noqa: E402
+from pyloop import harness, ident, laws, lawmath as lm, rm, stepper  # noqa: E402
 import case_schema  # noqa: E402
 import twr_model as tm  # noqa: E402
 
@@ -68,6 +75,86 @@ def sha256_file(path):
         for chunk in iter(lambda: fh.read(1 << 20), b''):
             h.update(chunk)
     return h.hexdigest()
+
+
+LAW_GIVEN_COLUMNS = ['frequency_hz', 'response_re', 'response_im', 'limit_response_re', 'limit_response_im', 'coherence',
+                     'limit_coherence', 'trusted', 'condition']
+
+
+def engine_model(run_dir, c, drive_names, fs):
+    """The identification an engine run gave its law (`--write-model`: `law_identification.f8` and
+    `identification.law_given`), in the loop's form: the response per structure volt (the file's per case volt divided
+    by the case's `drive_gain`), coherence and trust as written, and the run's `delay_turn_samples` (`turn`). Refused
+    (CaseRefused) on any mismatch with the case: the structure's SHA-256, the rate, the controls, the drives, the drive
+    gain, a limit, the file's size or SHA-256, its lines or its frequency column; and on a run with no `law_given` or
+    no `delay_turn_samples`."""
+    path = os.path.join(run_dir, 'run.json')
+    if not os.path.isfile(path):
+        raise CaseRefused(f'no run file in {run_dir}')
+    r = json.load(open(path))
+    rs, idn = r.get('structure') or {}, r.get('identification') or {}
+    lg = idn.get('law_given')
+    if lg is None:
+        raise CaseRefused(f'{run_dir}: the run has no identification.law_given (run it with --write-model)')
+    turn = idn.get('delay_turn_samples')
+    if turn is None or int(turn) != turn or turn < 0:
+        raise CaseRefused(f'{run_dir}: identification.delay_turn_samples is {turn!r}')
+    n, m = len(c['controls']), len(drive_names)
+    checks = [('structure sha256', rs.get('sha256'), c['structure']['sha256']),
+              ('fs_hz', (r.get('grid') or {}).get('fs_hz'), fs),
+              ('controls', rs.get('controls'), list(c['controls'])), ('drives', rs.get('drives'), list(drive_names)),
+              ('drive_gain', (r.get('settings') or {}).get('drive_gain'), float(f"{c['drive_gain']:.9g}")),
+              ('law_given.controls', lg.get('controls'), n), ('law_given.drives', lg.get('drives'), m),
+              ('law_given.limits', lg.get('limits'), 0), ('law_given.columns', lg.get('columns'), LAW_GIVEN_COLUMNS),
+              ('law_given.lines', lg.get('lines'), int(idn.get('grid_points') or 0) // 2 + 1)]
+    for what, got, want in checks:
+        if got != want:
+            raise CaseRefused(f'{run_dir}: {what} is {got!r}, the case has {want!r}')
+    lines, cols = int(lg["lines"]), 1 + 2 * n * m + 2 * n + 1
+    f8 = os.path.join(run_dir, lg['file'])
+    if not os.path.isfile(f8) or os.path.getsize(f8) != 8 * lines * cols:
+        raise CaseRefused(f'{run_dir}: {lg["file"]} is not {8 * lines * cols} bytes')
+    if sha256_file(f8) != lg.get('sha256'):
+        raise CaseRefused(f'{run_dir}: {lg["file"]} does not match its sha256')
+    a = np.fromfile(f8, '<f8').reshape(lines, cols)
+    df = float(idn['grid_df_hz'])
+    if not np.allclose(a[:, 0], np.arange(lines) * df, rtol=1e-12, atol=0.0):
+        raise CaseRefused(f'{run_dir}: the frequency column is not the grid of {df} Hz')
+    nm = n * m
+    H = (a[:, 1:1 + nm] + 1j * a[:, 1 + nm:1 + 2 * nm]).reshape(lines, n, m) / float(c['drive_gain'])
+    k = 1 + 2 * nm                                    # no limits: the limit columns are empty
+    coh = a[:, k:k + n].T.copy()
+    trusted = a[:, k + n:k + 2 * n].T > 0.5
+    src = str(idn.get('source') or 'engine')
+    return dict(kind='engine' if src == 'engine' else 'engine_' + src, df_hz=df, H=H, trusted=trusted, coherence=coh,
+                level_db=idn.get('level_db'), control_level_db=idn.get('control_level_db'),
+                drive_vrms_case=idn.get('drive_vrms'), frames=idn.get('blocks'), nfft=int(idn['grid_points']),
+                turn=int(turn), given=dict(case_id=r.get('case_id'), file=lg['file'], sha256=lg['sha256'],
+                                           source=idn.get('source'), delay_turn_samples=int(turn)))
+
+
+def turn_proof(run_dir, case_path, root):
+    """The turn proof of the second agreement: an engine run built on the exact response (`--ideal-frf`) against the
+    loop's own exact response turned into the engine's alignment, exp(+j w turn / fs), per case volt. Returns the
+    largest difference over the largest magnitude (0 for equal files)."""
+    case = json.loads(open(case_path, 'rb').read())
+    st = rm.load_structure(checked(root, case['structure'], 'structure'))
+    c = filled(case, st)
+    fs = float(c['grid']['fs_hz'])
+    m = engine_model(run_dir, c, [d['name'] for d in st.raw['drives']], fs)
+    names = [o['name'] for o in st.raw['outputs']]
+    f = np.arange(m['H'].shape[0]) * m['df_hz']
+    H = stepper.discrete_frf(st, f, fs, rows=[names.index(x) for x in c['controls']])
+    H = H * np.exp(2j * np.pi * f * m['turn'] / fs)[:, None, None]
+    return float(np.max(np.abs(m['H'] - H)) / np.max(np.abs(H)))
+
+
+def turned(model, turn, fs):
+    """A loop's model in the engine's alignment: the response times exp(+j w turn / fs)."""
+    if not turn:
+        return model
+    f = np.arange(model['H'].shape[0]) * model['df_hz']
+    return dict(model, H=model['H'] * np.exp(2j * np.pi * f * turn / fs)[:, None, None], turn=int(turn))
 
 
 def safe_join(root, rel):
@@ -179,7 +266,7 @@ def outcome_of(out, ladder):
     raise ValueError(f'an end the run file has no class for: {end}')
 
 
-def run_case(case_path, root, out_dir, ident_kind='random', record=False):
+def run_case(case_path, root, out_dir, ident_kind='random', record=False, guard_ident=None, noise_seed=None):
     raw = open(case_path, 'rb').read()
     case = json.loads(raw)
     errs = case_schema.check(case)
@@ -226,16 +313,28 @@ def run_case(case_path, root, out_dir, ident_kind='random', record=False):
 
     band = tuple(float(v) for v in c['band_hz'])
     sigma = float(c['run']['noise']['rms'])
-    nseed = int(c['run']['noise']['seed'])
+    nseed = int(c['run']['noise']['seed']) if noise_seed is None else int(noise_seed)
     ref_ms = float(np.sqrt(np.mean(R ** 2)))
     noise_rel = sigma / ref_ms if ref_ms > 0 else 0.0
+    drive_names = [d['name'] for d in st.raw['drives']]
+    given = None if guard_ident is None else engine_model(guard_ident, c, drive_names, fs)
     if ident_kind == 'random':
         model = ident.random_h1(bench, fs, R, sigma, nseed, below_db=-ladder[0])
     elif ident_kind == 'small_signal':
         model = ident.small_signal(bench, fs)
+    elif os.path.isdir(ident_kind):
+        model = engine_model(ident_kind, c, drive_names, fs)
     else:
         raise CaseRefused(f'ident {ident_kind}')
-    grid = lm.ModelGrid(model['df_hz'], model['H'], model['trusted'])
+    turn = model.get('turn', 0)
+    if given is not None:
+        if 'turn' in model and model['turn'] != given['turn']:
+            raise CaseRefused(f'the two engine runs differ in delay_turn_samples: {model["turn"]}, {given["turn"]}')
+        turn = given['turn']
+        if 'given' not in model:
+            model = turned(model, turn, fs)
+    guard_model = given if given is not None else model
+    grid = lm.ModelGrid(guard_model['df_hz'], guard_model['H'], guard_model['trusted'])
     pred = lm.predict(grid, fs, band, np.ones(bench.n), R)
     unreach = np.asarray(pred['unreachable_pct'], float)
     gate = harness.GATE
@@ -264,9 +363,9 @@ def run_case(case_path, root, out_dir, ident_kind='random', record=False):
                           judge=J, held_out=held_out, exposure_section=slice(s0, s0 + sn),
                           law_limits=harness.LAW_LIMITS[law_id], amp_gain=float(c['drive_gain']),
                           rung_leave_max=RUNG_LEAVE_MAX_TOLERANCES, keep_last=record, decide=decide,
-                          engine_rules=True)
+                          engine_rules=True, guard_model=given, turn=turn)
     doc = run_file(c, raw, st, case, out, ladder, law_id, model, pred, hold, held, (r_file, r_sha), (j_file, j_sha),
-                   (h_file, h_sha), R, sigma, nseed, gate, record)
+                   (h_file, h_sha), R, sigma, nseed, gate, record, guard_model=guard_model, turn=turn)
     with open(os.path.join(out_dir, 'run.json'), 'w') as fh:
         fh.write(json.dumps(rounded(doc), separators=(',', ':'), sort_keys=False))
     timing = dict(law_call_s=[p.get('law_s') for p in out['plays']], seed_s=out.get('seed_s'))
@@ -295,7 +394,17 @@ def write_record(out_dir, la, controls, held_out, drives):
         fh.write(json.dumps(rounded(meta)))
 
 
-def run_file(c, raw, st, case, out, ladder, law_id, model, pred, hold, held, rf, jf, hf, R, sigma, nseed, gate, record):
+def band_trusted_pct(model, band):
+    """Each control's share of the band's grid lines it trusts, percent: lines ceil(lo / df) (at least 1) to
+    floor(hi / df), as the engine's `band_lines` and `trusted_pct`."""
+    df, L = model['df_hz'], model['trusted'].shape[1]
+    lo = max(1, int(math.ceil(band[0] / df)))
+    hi = min(int(math.floor(band[1] / df)), L - 1)
+    return (100 * np.mean(model['trusted'][:, lo:hi + 1], axis=1)).tolist()
+
+
+def run_file(c, raw, st, case, out, ladder, law_id, model, pred, hold, held, rf, jf, hf, R, sigma, nseed, gate, record,
+             guard_model=None, turn=0):
     ctl, ho = c['controls'], c['held_out']
     judged = c['judge_reference'] is not None
     plays = []
@@ -322,7 +431,10 @@ def run_file(c, raw, st, case, out, ladder, law_id, model, pred, hold, held, rf,
                           global_rms_error_pct=p['global_rms_err_pct'], drive_rms_v=p['drive_rms_v'],
                           drive_peak_v=p['drive_peak_v'], exposure=e,
                           passed=bool(p.get('decided_worst_rms_err_pct', max(errs)) <= 100 * gate),
-                          engine_rms_error_pct=None, limited=None, trip=None, law_call_s=None))
+                          engine_rms_error_pct=p.get('decided_rms_err_pct'), limited=p.get('limited'), trip=None,
+                          law_call_s=None))
+    if plays and out.get('first_drive_ratios') is not None:
+        plays[0]['first_drive_ratio'] = out['first_drive_ratios']
     if held:
         cls, guard = 'held', None
     else:
@@ -342,17 +454,29 @@ def run_file(c, raw, st, case, out, ladder, law_id, model, pred, hold, held, rf,
                                                    at_top[-1]['worst_rms_error_pct']) if at_top else None,
                    best_worst_rms_error_pct=min(p['worst_rms_error_pct'] for p in at_top) if at_top else None,
                    ends_in_gate=bool(full and full[-1]['worst_rms_error_pct'] <= 100 * gate),
-                   exposure_worst_db=max(exp) if exp else None)
+                   exposure_worst_db=max(exp) if exp else None,
+                   first_drive_ratio=out.get('first_drive_ratios') if out.get('end') == 'first_drive' else None)
     drives = [d['name'] for d in st.raw['drives']]
     s = st.raw
+    gm = model if guard_model is None else guard_model
+    band = [float(v) for v in c['band_hz']]
+    cl = gm.get('control_level_db')
+    if gm.get('drive_vrms_case') is not None:
+        vrms = gm['drive_vrms_case']
+    elif gm.get('drive_vrms') is not None:
+        vrms = [gm['drive_vrms'] / float(c['drive_gain'])] * len(drives)
+    else:
+        vrms = None
     ident_rec = dict(kind=model['kind'], level_rule=c['run']['identification']['level_rule'],
-                     level_db=model.get('level_db'), drive_vrms=model.get('drive_vrms'), grid_points=model['nfft'],
-                     grid_df_hz=model['df_hz'], blocks=model.get('frames'),
-                     trusted_pct=(100 * np.mean(model['trusted'], axis=1)).tolist())
+                     level_db=float(np.mean(cl)) if cl is not None else gm.get('level_db'), control_level_db=cl,
+                     drive_vrms=vrms, grid_points=gm['nfft'], grid_df_hz=gm['df_hz'], blocks=gm.get('frames'),
+                     trusted_pct=band_trusted_pct(gm, band), law_given=model.get('given'),
+                     guard_given=None if guard_model is None else guard_model.get('given'), delay_turn_samples=int(turn))
     return dict(
         schema='mtwr-run/1', source='SIM',
         producer=dict(program=PROGRAM, engine='twr/pyloop (the Python version of the loop)',
-                      simulator='reference_model.simulate_level'),
+                      simulator=('sine/pyloop/fitted.py FittedModal' if stepper.kind(st) == 'fitted'
+                                 else 'reference_model.simulate_level')),
         case_id=c['case_id'], case_sha256=hashlib.sha256(raw).hexdigest(), case=c, runner_sha256=None,
         code_commit=None, options=dict(record=bool(record)),
         structure=dict(file=case['structure']['file'], sha256=case['structure']['sha256'],
@@ -386,14 +510,19 @@ def main(argv=None):
     ap.add_argument('case')
     ap.add_argument('--root', required=True)
     ap.add_argument('--out', required=True)
-    ap.add_argument('--ident', default='random', choices=('random', 'small_signal'))
+    ap.add_argument('--ident', default='random',
+                    help='random, small_signal, or an engine run folder written with --write-model')
+    ap.add_argument('--guard-ident', default=None,
+                    help='an engine run folder written with --write-model: its model forms the prediction, the hold '
+                         'and the first-drive check, and its turn aligns the plays')
+    ap.add_argument('--noise-seed', type=int, default=None, help='the measurement noise seed in place of the case\'s')
     ap.add_argument('--record', action='store_true')
     a = ap.parse_args(argv)
     if os.path.isdir(a.out) and os.listdir(a.out):
         print(f'refused: {a.out} is not empty', file=sys.stderr)
         return 2
     try:
-        doc = run_case(a.case, a.root, a.out, a.ident, a.record)
+        doc = run_case(a.case, a.root, a.out, a.ident, a.record, a.guard_ident, a.noise_seed)
     except CaseRefused as ex:
         print(f'refused: {ex}', file=sys.stderr)
         return 2

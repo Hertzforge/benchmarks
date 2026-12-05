@@ -91,6 +91,15 @@ delays and the equalized step included). H+ is the Moore-Penrose inverse, unweig
 regularization. Outside the band the reachable reference is zero. The unreachable part is R minus
 that, given per control in percent of the control's rms about the mean.
 
+For the linear tier, the reference model steps a structure with its triangle hold, so the
+references, the reachable references and the yardstick drive of a linear structure are made on
+that step, not on the fitted discretization the simulator plays (section 9). On the six linear
+structures of the screen, the triangle hold's small-signal response at the controls departs from
+the fitted filters' (their four-sample delay taken out) by a median of 4.2 to 5.0 percent over
+the band, and by at most 16 to 19 percent, near 2,000 Hz. Below 500 Hz it departs by at most 2.0
+percent. The reachable share a linear problem states is therefore the triangle hold's. On a
+frame with more controls than drives, the simulator's structure can reach a slightly different share.
+
 ### At Rest
 
 The engine refuses a reference column whose first or last sample is over 1e-3 of the column's
@@ -375,33 +384,67 @@ comparison (b).
 ## 9. The Python Loop
 
 `pyloop/run_case.py` runs one case and writes `mtwr-run/1`: every common key, and of the engine's
-keys the play kind, the pass flag and the prediction's hold record. Keys the loop cannot know are
-null. The laws' math is held to the product's law math by its parity vectors, to 1e-12. The
-identification is a simulated random identification at the first rung's level.
+keys the play kind, the pass flag, the judged errors (`engine_rms_error_pct`), the growth-limit
+flag (`limited`), the seed play's `first_drive_ratio` and the prediction's hold record. Keys the
+loop cannot know are null. The laws' math is held to the product's law math by its parity
+vectors, to 1e-12.
+
+**The step.** The loop steps each structure as the runner's simulator does (`pyloop/stepper.py`).
+A structure of the linear tier (`simulator.discretization` of kind `fitted`) is stepped by its
+fitted modal filters, the Sine suite's `sine/pyloop/fitted.py`. Every other structure is stepped
+by `reference_model.simulate_level`. Its small-signal response is the stepped filters' exact
+response. The run file's `producer.simulator` names the step used.
+
+**The identification.** `--ident` selects the model the law is built on:
+
+- `random` (the default): a simulated random identification at the first rung's level. The
+  identification's `level_db` is the mean of the controls' levels, `drive_vrms` is per drive in
+  the case's volts, and `trusted_pct` counts the band's grid lines.
+- `small_signal`: the structure's exact small-signal response, every line trusted.
+- An engine run folder written with the runner's `--write-model`: the model in its
+  `law_identification.f8`, divided by the case's `drive_gain`, with its coherence and trust as
+  written. The loop refuses a run whose structure, rate, controls, drives, drive gain, limits,
+  file size or file SHA-256 do not match the case, or that has no `delay_turn_samples`.
+
+`--guard-ident <engine run folder>` forms the prediction, the hold, the judged reachable
+reference and the first-drive check from that run's model, while the law is built on
+`--ident`'s. `--noise-seed` replaces the case's noise seed.
+
+Under either engine run, the loop takes the engine's alignment. Each play's response, at the
+controls and the held-out gauges, is advanced by the run's `delay_turn_samples`: the record is
+followed by that many samples at rest and read from that sample. A model the loop makes itself is
+turned to match, by `exp(+j w turn / fs)`. The turn proof (`run_case.turn_proof`) holds an
+engine run built on the exact response to the loop's own exact response, turned.
 
 Where the engine's behavior is stated, the loop follows it:
 
 - **What a run is judged against.** With `judge_reachable` (every Field case), the pass and the
-  rung rule judge each control against the reachable reference of the loop's own prediction. The
-  run file's errors are against the case's judge reference. Without it, a control out of reach
+  rung rule judge each control against the reachable reference of the prediction. The run
+  file's errors are against the case's judge reference. Without it, a control out of reach
   over its gate holds the run. Under `default`, the hold ends the run (`held`). Under `widened`,
   it is answered by judging each held control against the prediction's reachable reference.
-- **The first drive's check.** The model's response to the first drive, on the band's trusted
-  lines, has its peak over the reference's peak taken per control, and the largest is used. A
-  value over the guard's bound ends the run before any play, as `law_fault`.
-- **The rung rule's details.** The divergence end is checked before the pass. A plateau needs
-  only that no growth limit acted on the step that made the last drive, and a change of exactly
-  5 percent is not a plateau.
+- **The first drive's check.** As the engine's `first_drive_ratios`: the model's response to the
+  first drive on every line of the record, every element of the model taken as trusted, has its
+  peak about the mean over the reference's peak about the mean taken per control. A flat
+  reference reads 0. A value over the guard's bound ends the run before any play, as
+  `law_fault`.
+- **The rung rule's details.** As the engine's `rung_step`. The divergence end is checked before
+  the pass. A rung below full level is left on a plateau, `0.95 prior < e <= 1.05 prior` with
+  `prior` the best error before the last play, or as still improving at its last play. Either
+  needs that no growth limit acted on the step that made the last drive.
 - **The bound on leaving a rung.** A lower rung is left only when its best play's worst error is
   at most 5 times the gate.
-- **Noise.** The measurement noise is added at the held-out gauges as well as at the controls.
+- **Trust.** A line is trusted where its coherence is at or over the floor.
+- **Noise.** The measurement noise is added at the held-out gauges as well as at the controls,
+  from a stream of its own (`default_rng([seed, 3])`; `[seed, 2]` is the identification's).
 
 These still differ, with no setting to match:
 
-- The identification: the engine identifies the structure its own way, so its prediction and
-  its reachable reference differ from the loop's.
+- The identification, under `random`: the engine identifies the structure its own way, so its
+  prediction and its reachable reference differ from the loop's. The second agreement takes
+  this out by giving the loop the engine's model.
 - The engine's law-call time budget and its drive taper at the record's ends.
-- The engine's other station checks: input overload, response loss and alignment.
+- The engine's other station checks: input overload and response loss.
 
 Exit status follows the runner's: 0 when the run reached the end of its ladder, 1 when it ended
 any other way, and 2 when the case was refused.

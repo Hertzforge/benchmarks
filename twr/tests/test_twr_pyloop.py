@@ -172,13 +172,60 @@ def test_the_batch_runs_the_loop_scores_and_ends_with_its_line(tiny_cases, tmp_p
 
 
 # ------------------------------------------------------------------------------------------------ the engine's details
-def test_the_engines_plateau_asks_only_of_the_last_step_and_excludes_exactly_the_fraction():
+def test_the_engines_plateau_asks_only_of_the_last_step_and_takes_its_upper_end_only():
     e = [0.30, 0.20, 0.195]
     assert harness.stall_decision(e, [False, True, False], top=False) is None            # the testbed: both steps
     assert harness.stall_decision(e, [False, True, False], top=False, engine=True) == 'plateau'
-    g = [1.0, 0.5, 0.625]                    # a change of exactly the fraction (0.25 here, exact in binary)
-    assert harness.stall_decision(g, [False] * 3, top=False, fraction=0.25) == 'plateau'
-    assert harness.stall_decision(g, [False] * 3, top=False, fraction=0.25, engine=True) is None
+    # the engine's `rung_step`: (1 - f) prior < e <= (1 + f) prior; f = 0.25 and prior 0.5 make both ends exact
+    up, down = [1.0, 0.5, 0.625], [1.0, 0.5, 0.375]
+    assert harness.stall_decision(up, [False] * 3, top=False, fraction=0.25, engine=True) == 'plateau'
+    assert harness.stall_decision(down, [False] * 3, top=False, fraction=0.25, engine=True) is None
+    assert harness.stall_decision(down, [False] * 3, top=False, fraction=0.25) == 'plateau'     # the testbed's
+
+
+def test_the_engine_leaves_a_rung_as_improving_only_when_no_cap_acted_on_the_last_step():
+    e = [0.5, 0.4, 0.3]
+    assert harness.stall_decision(e, [False, False, True], top=False, max_plays=3) == 'improving'
+    assert harness.stall_decision(e, [False, False, True], top=False, max_plays=3, engine=True) == 'exhausted'
+    assert harness.stall_decision(e, [False, True, False], top=False, max_plays=3, engine=True) == 'improving'
+
+
+def _flat_grid(gain, lines=4097, n=2):
+    from pyloop import lawmath as lm
+    H = np.zeros((lines, n, n), complex)
+    H[:, np.arange(n), np.arange(n)] = gain
+    return lm.ModelGrid(1.0, H, np.zeros((n, lines), bool))          # no line trusted
+
+
+def test_the_first_drive_check_is_the_engines_every_line_every_element_and_the_peak_about_the_mean():
+    rng = np.random.default_rng(5)
+    D = rng.standard_normal((2, 8192)) + 0.5                          # a mean, as the response has
+    R = D + 5.0                                                        # the same about the mean, far off it in all
+    R[1] = 7.0                                                         # a flat reference reads 0
+    r = harness.first_drive_ratio(_flat_grid(2.0), 8192.0, (20.0, 2000.0), np.ones(2), D, R)
+    want = 2 * np.max(np.abs(D[0] - D[0].mean())) / np.max(np.abs(R[0] - R[0].mean()))
+    assert abs(r - want) < 1e-12 * want and abs(r - 2.0) < 1e-12
+
+
+def test_the_held_out_noise_is_a_stream_of_its_own(monkeypatch):
+    asked = []
+    real = np.random.default_rng
+
+    def spy(s=None):
+        asked.append(list(s) if isinstance(s, (list, tuple)) else s)
+        return real(s)
+    monkeypatch.setattr(harness.np.random, 'default_rng', spy)
+    import types
+    from pyloop import ident
+    st = fitted_structure()
+    bench = types.SimpleNamespace(st=st, controls=np.array([0, 1, 2]), n=3, m=2, name='t', tier='none', frame='',
+                                  sha256='0')
+    model = ident.small_signal(bench, 8192.0)
+    R = 0.01 * real(1).standard_normal((3, 8192))
+    law = laws.make('matrix')
+    harness.run(bench, law, R, None, model, guard='runner_widened', seed=12, ladder=(0.0,), max_plays=1,
+                held_out=dict(rows=[3, 4], reference=R[:2]), engine_rules=True)
+    assert [12, 3] in asked and [12, 2] not in asked
 
 
 def test_divergence_is_judged_before_the_pass_under_the_engines_rules():
@@ -228,3 +275,251 @@ def test_the_first_drive_check_reads_about_one_for_the_ideal_drive(tiny_problem)
     r1 = harness.first_drive_ratio(grid, tm.FS, tm.BAND, np.ones(bench.n), D, R)
     assert 0.8 < r1 < 1.25, r1
     assert abs(harness.first_drive_ratio(grid, tm.FS, tm.BAND, np.ones(bench.n), 2 * D, R) - 2 * r1) < 1e-9 * r1
+
+
+# ------------------------------------------------------------------------------------------- the linear tier's step
+def fitted_structure():
+    """The tiny structure's article modes as a linear-tier structure, stepped by the simulator's fitted filters."""
+    import tiny
+    from pyloop import rm
+    raw = tiny.structure('none')
+    raw['modes'] = [m for m in raw['modes'] if m['f_hz'] >= 90.0]
+    raw.update(n_modes=len(raw['modes']), rigid_modes=0)
+    raw['simulator'].pop('step')
+    raw['simulator']['discretization'] = dict(kind='fitted', band_hz=2200.0, taps=9, delay=4)
+    return rm.Structure(raw)
+
+
+def _rel(A, B):
+    return float(np.max(np.linalg.norm(A - B, axis=(1, 2)) / np.linalg.norm(B, axis=(1, 2))))
+
+
+def test_the_linear_tier_is_the_continuous_response_delayed_and_not_the_triangle_hold():
+    from pyloop import rm, stepper
+    st, fs, f = fitted_structure(), 8192.0, np.arange(20.0, 2001.0)
+    cont = rm.frf(st, f, rows=[0, 1, 2]) * np.exp(-2j * np.pi * f * 4 / fs)[:, None, None]
+    assert stepper.kind(st) == 'fitted'
+    assert _rel(stepper.discrete_frf(st, f, fs, rows=[0, 1, 2]), cont) < 1e-3
+    assert _rel(rm.discrete_frf(st, f, fs, rows=[0, 1, 2]), rm.frf(st, f, rows=[0, 1, 2])) > 1e-2
+
+
+def test_the_linear_tiers_step_is_its_response_and_continues_from_its_state():
+    from pyloop import stepper
+    st, fs, N = fitted_structure(), 8192.0, 16384
+    d = np.zeros((N, 2))
+    d[0, 0] = 1.0
+    y = stepper.simulate_level(st, d, fs, rows=[0, 1, 2]).outputs
+    H = stepper.discrete_frf(st, np.fft.rfftfreq(N, 1 / fs), fs, rows=[0, 1, 2])[:, :, 0]
+    assert np.max(np.abs(np.fft.rfft(y, axis=0) - H)) < 1e-6 * np.max(np.abs(H))
+    a = stepper.simulate_level(st, d[:5000], fs, rows=[0, 1, 2])
+    b = stepper.simulate_level(st, d[5000:], fs, rows=[0, 1, 2], state=a.state)
+    assert np.array_equal(np.vstack([a.outputs, b.outputs]), y)
+    assert np.array_equal(stepper.simulate_level(st, d, fs, rows=[0, 1, 2]).outputs, y)      # from rest again
+
+
+def test_the_loop_plays_and_identifies_on_the_plant():
+    import types
+    from pyloop import ident, stepper
+    assert harness.stepper is stepper and ident.stepper is stepper
+    st = fitted_structure()
+    bench = types.SimpleNamespace(st=st, controls=np.array([0, 1, 2]), n=3, m=2)
+    m = ident.small_signal(bench, 8192.0)
+    f = np.arange(m['H'].shape[0]) * m['df_hz']
+    assert np.array_equal(m['H'], stepper.discrete_frf(st, f, 8192.0, rows=[0, 1, 2]))
+
+
+@pytest.mark.skipif(not os.environ.get('TWR_RANDOM'), reason='needs the Random suite problems (TWR_RANDOM)')
+def test_a_linear_structure_of_the_set_is_stepped_by_its_fitted_filters():
+    from pyloop import rm, stepper
+    st = rm.load_structure(os.path.join(os.environ['TWR_RANDOM'], 'frame-6x6_s00', 'structure.json'))
+    rows = [i for i, o in enumerate(st.raw['outputs']) if o['role'] == 'control']
+    f, fs = np.arange(20.0, 2001.0), 8192.0
+    late = np.exp(-2j * np.pi * f * 4 / fs)[:, None, None]
+    assert stepper.kind(st) == 'fitted'
+    assert _rel(stepper.discrete_frf(st, f, fs, rows=rows), rm.frf(st, f, rows=rows) * late) < 1e-4
+    assert _rel(rm.discrete_frf(st, f, fs, rows=rows), rm.frf(st, f, rows=rows)) > 0.1
+
+
+def test_a_line_is_trusted_at_the_floor_as_the_engine_trusts_it():
+    import types
+    from pyloop import ident
+    st = fitted_structure()
+    bench = types.SimpleNamespace(st=st, controls=np.array([0, 1, 2]), n=3, m=2, name='t', sha256='0')
+    R = 0.01 * np.random.default_rng(1).standard_normal((3, 8192))
+    c = ident.random_h1(bench, 8192.0, R, 1e-3, 12, use_cache=False)['coherence'][0, 300]
+    m = ident.random_h1(bench, 8192.0, R, 1e-3, 12, coherence_floor=c, use_cache=False)  # the same record again
+    assert m['coherence'][0, 300] == c and m['trusted'][0, 300]
+
+
+# ------------------------------------------------------------------------------- an engine run's model: --ident, --guard-ident
+def _bench_of(root, case):
+    import twr_model as tm
+    from pyloop import rm
+    st = rm.load_structure(os.path.join(root, case['structure']['file']))
+    names = [o['name'] for o in st.raw['outputs']]
+    ctl = np.array([names.index(x) for x in case['controls']])
+    return tm, st, ctl
+
+
+def write_engine_run(folder, root, case, turn=7, source='ideal_frf', scale=1.0, H=None, trusted=None):
+    """An engine run folder as the runner's --write-model writes it (its FORMAT_RUN.md, as the second agreement's plan
+    states it): run.json's keys the loop reads and law_identification.f8. By default the file holds the structure's
+    exact small-signal response turned into the engine's alignment, per case volt."""
+    import hashlib
+    import types
+    from pyloop import ident, stepper
+    tm, st, ctl = _bench_of(root, case)
+    fs, g = case['grid']['fs_hz'], case['drive_gain']
+    bench = types.SimpleNamespace(st=st, controls=ctl, n=len(ctl), m=st.n_drives)
+    m = ident.small_signal(bench, fs)
+    L, n, nd = m['H'].shape
+    f = np.arange(L) * m['df_hz']
+    if H is None:
+        H = m['H'] * np.exp(2j * np.pi * f * turn / fs)[:, None, None] * g * scale
+    tr = np.ones((L, n)) if trusted is None else trusted
+    cols = [f[:, None], H.real.reshape(L, -1), H.imag.reshape(L, -1), np.ones((L, n)), tr, np.ones((L, 1))]
+    a = np.ascontiguousarray(np.concatenate(cols, axis=1), '<f8')
+    os.makedirs(folder, exist_ok=True)
+    a.tofile(os.path.join(folder, 'law_identification.f8'))
+    sha = hashlib.sha256(a.tobytes()).hexdigest()
+    run = dict(case_id=case['case_id'], grid=case['grid'],
+               structure=dict(sha256=case['structure']['sha256'], controls=case['controls'],
+                              drives=[d['name'] for d in st.raw['drives']]),
+               settings=dict(drive_gain=float(f'{g:.9g}')),
+               identification=dict(source=source, grid_points=2 * (L - 1), grid_df_hz=m['df_hz'], blocks=63,
+                                   level_db=-12.0, control_level_db=[-11.0, -12.0, -13.0][:n],
+                                   drive_vrms=[0.5] * nd, delay_turn_samples=turn,
+                                   law_given=dict(file='law_identification.f8', sha256=sha, lines=L, controls=n,
+                                                  limits=0, drives=nd, builds=1, columns=rc.LAW_GIVEN_COLUMNS,
+                                                  units='output per case volt')))
+    json.dump(run, open(os.path.join(folder, 'run.json'), 'w'))
+    return m['H'], f
+
+
+def test_an_engine_runs_model_is_read_per_structure_volt_with_its_turn(tiny_cases, tmp_path):
+    root, _, _, cases = tiny_cases
+    c = json.load(open(cases[0]))
+    H, f = write_engine_run(str(tmp_path / 'e'), root, c, turn=7)
+    _, st, _ = _bench_of(root, c)
+    m = rc.engine_model(str(tmp_path / 'e'), c, [d['name'] for d in st.raw['drives']], c['grid']['fs_hz'])
+    assert m['turn'] == 7 and m['given']['delay_turn_samples'] == 7 and m['trusted'].all()
+    back = m['H'] * np.exp(-2j * np.pi * f * 7 / c['grid']['fs_hz'])[:, None, None]
+    assert np.max(np.abs(back - H)) <= 1e-12 * np.max(np.abs(H))
+    assert rc.turn_proof(str(tmp_path / 'e'), cases[0], root) < 1e-9
+    write_engine_run(str(tmp_path / 'w'), root, c, turn=7, H=H * c['drive_gain'] *
+                     np.exp(2j * np.pi * f * 6 / c['grid']['fs_hz'])[:, None, None])    # turned by one sample less
+    assert rc.turn_proof(str(tmp_path / 'w'), cases[0], root) > 1e-3
+
+
+@pytest.mark.parametrize('spoil', ['sha', 'size', 'turn', 'law_given', 'controls', 'drive_gain', 'structure'])
+def test_an_engine_run_that_does_not_match_the_case_is_refused(tiny_cases, tmp_path, spoil):
+    root, _, _, cases = tiny_cases
+    c = json.load(open(cases[0]))
+    d = str(tmp_path / 'e')
+    write_engine_run(d, root, c)
+    run = json.load(open(os.path.join(d, 'run.json')))
+    f8 = os.path.join(d, 'law_identification.f8')
+    if spoil == 'sha':
+        a = np.fromfile(f8, '<f8')
+        a[-3] += 1.0                                      # a trust entry of the last line: no other check sees it
+        a.tofile(f8)
+    elif spoil == 'size':
+        open(f8, 'ab').write(b'\0' * 8)
+    elif spoil == 'turn':
+        del run['identification']['delay_turn_samples']
+    elif spoil == 'law_given':
+        run['identification']['law_given'] = None
+    elif spoil == 'controls':
+        run['structure']['controls'] = run['structure']['controls'][::-1]
+    elif spoil == 'drive_gain':
+        run['settings']['drive_gain'] *= 2
+    elif spoil == 'structure':
+        run['structure']['sha256'] = '0' * 64
+    json.dump(run, open(os.path.join(d, 'run.json'), 'w'))
+    assert rc.main([cases[0], '--root', root, '--out', str(tmp_path / 'o'), '--ident', d]) == 2
+    assert rc.main([cases[0], '--root', root, '--out', str(tmp_path / 'p'), '--guard-ident', d]) == 2
+
+
+def test_a_play_is_judged_advanced_by_the_turn(tiny_cases, tmp_path):
+    root, _, _, cases = tiny_cases
+    c = json.load(open(cases[0]))
+    c['run']['noise']['rms'] = 0.0
+    p = tmp_path / 'c.json'
+    p.write_text(json.dumps(c))
+    runs = {}
+    for t in (0, 9):
+        write_engine_run(str(tmp_path / f'e{t}'), root, c, turn=t)
+        assert rc.main([str(p), '--root', root, '--out', str(tmp_path / f'o{t}'), '--ident', str(tmp_path / f'e{t}'),
+                        '--record']) in (0, 1)
+        runs[t] = json.load(open(tmp_path / f'o{t}' / 'run.json'))
+    a, b = runs[0], runs[9]
+    assert a['identification']['delay_turn_samples'] == 0 and b['identification']['delay_turn_samples'] == 9
+    # the law is given the same structure in either alignment: the plays agree to the record's ends
+    assert len(a['plays']) == len(b['plays'])
+    for x, y in zip(a['plays'], b['plays']):
+        assert np.allclose(x['rms_error_pct'], y['rms_error_pct'], rtol=1e-3)
+    # the loop's own exact model, given the engine run's turn by --guard-ident, is the file's model: the same run
+    assert rc.main([str(p), '--root', root, '--out', str(tmp_path / 'g9'), '--ident', 'small_signal',
+                    '--guard-ident', str(tmp_path / 'e9')]) in (0, 1)
+    g = json.load(open(tmp_path / 'g9' / 'run.json'))
+    assert np.allclose([x['rms_error_pct'] for x in g['plays']], [x['rms_error_pct'] for x in b['plays']], rtol=1e-6,
+                       atol=0.0)
+    # unturned, the model is nine samples off the plays: the same law does worse
+    write_engine_run(str(tmp_path / 'u'), root, c, turn=0)
+    run_u = json.load(open(tmp_path / 'u' / 'run.json'))
+    run_u['identification']['delay_turn_samples'] = 9
+    json.dump(run_u, open(tmp_path / 'u' / 'run.json', 'w'))
+    rc.main([str(p), '--root', root, '--out', str(tmp_path / 'ou'), '--ident', str(tmp_path / 'u')])
+    u = json.load(open(tmp_path / 'ou' / 'run.json'))
+    assert u['plays'][-1]['worst_rms_error_pct'] > 1.5 * b['plays'][-1]['worst_rms_error_pct']
+
+
+def test_the_run_file_carries_the_engines_keys(tiny_cases, tmp_path):
+    root, _, _, cases = tiny_cases
+    c = json.load(open(cases[0]))
+    d = str(tmp_path / 'e')
+    tr = np.zeros((4097, 3))
+    tr[20:2001] = 1.0                                     # the band's grid lines only, as the engine trusts
+    write_engine_run(d, root, c, turn=3, trusted=tr)
+    assert rc.main([cases[0], '--root', root, '--out', str(tmp_path / 'o'), '--ident', 'small_signal',
+                    '--guard-ident', d, '--noise-seed', '13']) in (0, 1)
+    r = json.load(open(tmp_path / 'o' / 'run.json'))
+    i = r['identification']
+    assert i['kind'] == 'small_signal' and i['guard_given']['delay_turn_samples'] == 3 and i['law_given'] is None
+    assert i['level_db'] == -12.0 and i['drive_vrms'] == [0.5, 0.5] and i['trusted_pct'] == [100.0] * 3
+    assert r['settings']['noise_seed'] == 13
+    assert len(r['plays'][0]['first_drive_ratio']) == 3
+    for p in r['plays']:
+        assert len(p['engine_rms_error_pct']) == 3 and isinstance(p['limited'], bool)
+        assert p['passed'] == (max(p['engine_rms_error_pct']) <= 10.0)
+
+
+def test_the_loops_own_identification_reports_as_the_engine_does(tiny_cases, tmp_path):
+    root, _, _, cases = tiny_cases
+    c = json.load(open(cases[0]))
+    rc.main([cases[0], '--root', root, '--out', str(tmp_path / 'o')])
+    i = json.load(open(tmp_path / 'o' / 'run.json'))['identification']
+    assert abs(i['level_db'] - np.mean(i['control_level_db'])) < 1e-6
+    assert len(i['drive_vrms']) == 2 and i['drive_vrms'][0] > 0
+    assert len(i['trusted_pct']) == 3 and i['delay_turn_samples'] == 0
+
+
+def test_the_first_drive_check_reads_the_guard_model(tiny_cases, tmp_path):
+    root, _, _, cases = tiny_cases
+    c = json.load(open(cases[0]))
+    write_engine_run(str(tmp_path / 'e'), root, c, turn=0, scale=20.0)     # the engine's model 20 times the structure
+    assert rc.main([cases[0], '--root', root, '--out', str(tmp_path / 'o'), '--ident', 'small_signal',
+                    '--guard-ident', str(tmp_path / 'e')]) == 1
+    r = json.load(open(tmp_path / 'o' / 'run.json'))
+    assert r['outcome']['class'] == 'law_fault' and not r['plays']
+    assert 15.0 < max(r['outcome']['first_drive_ratio']) < 25.0
+
+
+def test_a_field_run_reports_what_the_pass_judges(tiny_cases, tmp_path):
+    root, _, _, cases = tiny_cases
+    rc.main([cases[1], '--root', root, '--out', str(tmp_path / 'o')])
+    r = json.load(open(tmp_path / 'o' / 'run.json'))
+    assert r['settings']['judge_reachable'] and r['plays']
+    for p in r['plays']:
+        assert p['passed'] == (max(p['engine_rms_error_pct']) <= 10.0)
+    assert any(p['engine_rms_error_pct'] != p['rms_error_pct'] for p in r['plays'])
