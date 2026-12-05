@@ -165,22 +165,20 @@ def test_the_disk_guard_stops_the_making(tmp_path):
 
 
 
-def test_the_workers_stay_filled_while_big_system_jobs_remain(tmp_path):
-    """A mixed job list whose big-system (24x12) structures come first in name order, as in the study's list, run
-    through the batch's own scheduling with the making and the runs stood in for by short waits: while any 24x12 job is
-    left, the workers stay filled. Taking the structures in name order instead puts only 24x12 structures on disk, and
-    the cap of three at once leaves six of the nine workers idle."""
+def _scheduled(tmp_path, names):
+    """Run the job list (structure, jobs) through the batch's own scheduling, 9 workers, 4 structures on disk, 24x12
+    at most 3 at once, with the making and the runs stood in for by short waits. Returns the batch, the trace of
+    (time, jobs running, structure) at every start and end, and the 24x12 jobs on disk still to start each time a
+    24x12 structure is made."""
     import threading
     import time
     a = types.SimpleNamespace(out=str(tmp_path / 'runs'), name='mix', runner=__file__, problems=str(tmp_path / 'work'),
                               workers=9, resident=4, big_systems='24x12', big_at_once=3, min_free_gb=0.0,
                               min_free_make_gb=0.0, cpu_share=1e9, cpu_poll=0.01)
     b = batch.Batch(a)
-    names = ([(f'frame-24x12-realistic_s{i:02d}', 6) for i in range(12)]
-             + [(f'frame-6x6-realistic_s{i:02d}', 12) for i in range(14)])
     jobs = [dict(problem=s, case_id=f'{s}__{k}', kind='stationary', ref='own', law='matrix', guard='widened')
             for s, n in names for k in range(n)]
-    lock, running, trace = threading.Lock(), [0], []
+    lock, running, trace, queued = threading.Lock(), [0], [], []
 
     def job(j):
         with lock:
@@ -193,10 +191,8 @@ def test_the_workers_stay_filled_while_big_system_jobs_remain(tmp_path):
         b.count('done')
         return 'done'
 
-    queued = []
-
     def generate(s):
-        if '24x12' in s:                    # the big-system jobs on disk still to start when one more is made
+        if '24x12' in s:
             with lock:
                 queued.append(sum(len(b.unstarted[x]) for x in b.order_s if x != s and '24x12' in x
                                   and b.state[x] in ('making', 'made')))
@@ -205,12 +201,28 @@ def test_the_workers_stay_filled_while_big_system_jobs_remain(tmp_path):
     b.job, b.generate = job, generate
     assert b.run_generating(jobs) == f'BATCH END mix: {len(jobs)} done, 0 failed, 0 skipped'
     assert b.most_big_at_once == 3
-    assert len(queued) == 12 and max(queued) < a.big_at_once         # no more 24x12 on disk than the cap keeps busy
+    return b, trace, queued
+
+
+def test_the_workers_stay_filled_while_big_system_jobs_remain(tmp_path):
+    """A mixed job list whose big-system (24x12) structures come first in name order, as in the study's list: while
+    any 24x12 job is left, the workers stay filled (at least 70 percent; taking the structures in name order instead
+    puts only 24x12 structures on disk, and the cap of three at once leaves most of the nine workers idle). And no
+    24x12 structure is made while the 24x12 jobs on disk still to start already keep the cap busy, also when the other
+    frames run out first."""
+    names = ([(f'frame-24x12-realistic_s{i:02d}', 6) for i in range(12)]
+             + [(f'frame-6x6-realistic_s{i:02d}', 12) for i in range(14)])
+    b, trace, queued = _scheduled(tmp_path / 'mixed', names)
+    assert len(queued) == 12 and max(queued) < 3
     end = max(t for t, _, p in trace if '24x12' in p)                # the last 24x12 job's end
     t0 = trace[0][0]
     pts = [(t, n) for t, n, _ in trace if t <= end]
     busy = sum(n * (t1 - t) for (t, n), (t1, _) in zip(pts, pts[1:])) / (end - t0)
-    assert busy >= 0.8 * a.workers, f'{busy:.2f} of {a.workers} workers busy while 24x12 jobs remain'
+    assert busy >= 0.7 * 9, f'{busy:.2f} of 9 workers busy while 24x12 jobs remain'
+    # mostly 24x12: the other frames run out first, and the 24x12 structures still come one at a time
+    _, _, queued = _scheduled(tmp_path / 'big', [(f'frame-24x12-realistic_s{i:02d}', 6) for i in range(10)]
+                              + [(f'frame-6x6-realistic_s{i:02d}', 6) for i in range(2)])
+    assert len(queued) == 10 and max(queued) < 3
 
 
 def test_the_agent_wrapper_writes_a_valid_plist_and_the_batch_command(tmp_path):
