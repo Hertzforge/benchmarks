@@ -180,6 +180,50 @@ TESTBED_CACHE = os.environ.get('MTWR_TESTBED_CACHE')  # the research testbed's c
 RANDOM = os.environ.get('TWR_RANDOM')                # the Random suite's problems, the structures' source
 
 
+STEP_PREFIX = 4096      # frames of an Own reference stepped again to tell the step it was made on
+
+
+def _step_of_problem(meta, st):
+    """The step a problem was made on: the reference model for a structure with no fitted discretization; for the
+    linear tier, the fitted modal filters, or the reference model's triangle hold (problems made before the fitted
+    step), as its record states."""
+    if not tm.fitted.is_fitted(st):
+        return 'reference_model'
+    return 'triangle_hold' if meta['level_rule_in_time'].startswith('reference_model.') else 'fitted'
+
+
+def _step_of_cache(st, name, sha12, suffix, cache):
+    """The step a testbed cache file was made on, which its name does not say (the suffix hashes the testbed's code):
+    the reference model for a structure with no fitted discretization; for the linear tier, read from an Own
+    reference of the same structure and suffix, whose stored drive is stepped again on both steps over its first
+    `STEP_PREFIX` frames and compared with its response. None when no such reference is cached."""
+    if not tm.fitted.is_fitted(st):
+        return 'reference_model'
+    for path in sorted(glob.glob(os.path.join(cache, f'{name}_*_own_{sha12}_{suffix}.npz'))):
+        z = np.load(path, allow_pickle=True)
+        u, R = z['ideal'][:, :STEP_PREFIX], z['R'][:, :STEP_PREFIX]
+        rows = st.rows('control')
+        for step, y in (('fitted', tm.simulate(st, u.T, tm.FS, rows=rows).outputs.T),
+                        ('triangle_hold', tm.rm.simulate_level(st, u.T, tm.FS, rows=rows).outputs.T)):
+            if np.max(np.abs(y - R)) <= 1e-9 * np.max(np.abs(R)):
+                return step
+    return None
+
+
+def testbed_reference(name, key, meta, st, cache, other_step=False):
+    """The testbed's cache file for problem `name`'s reference `key`, made on the same step as the problem (or, with
+    `other_step`, on another step: the falsification), or None. A cache may hold one file per step for a structure
+    of the linear tier."""
+    sha12 = meta['structure']['sha256'][:12]
+    want = _step_of_problem(meta, st)
+    for path in sorted(glob.glob(os.path.join(cache, f'{name}_{key}_{sha12}_*.npz'))):
+        suffix = os.path.basename(path)[:-len('.npz')].rsplit('_', 1)[1]
+        got = _step_of_cache(st, name, sha12, suffix, cache)
+        if got is not None and (got != want) == other_step:
+            return path
+    return None
+
+
 @pytest.mark.skipif(not PROBLEMS, reason='needs TWR_PROBLEMS')
 def test_every_file_of_the_generated_problems_is_at_rest():
     folders = sorted(os.path.dirname(p) for p in glob.glob(os.path.join(PROBLEMS, '*', 'problem.json')))
@@ -190,19 +234,26 @@ def test_every_file_of_the_generated_problems_is_at_rest():
 def test_references_equal_the_testbeds_bit_for_bit():
     """Every reference of every generated problem the testbed's cache also holds: R, the held-out reference and the
     reachable reference, before the taper equal to the testbed's to the last bit (on the frames the taper leaves
-    alone, the file itself; on all frames, the file is the testbed's times the rest window to the last bit)."""
+    alone, the file itself; on all frames, the file is the testbed's times the rest window to the last bit). Each is
+    compared with the cache file made on the problem's own step; every step the cache holds a problem's references
+    on must be compared."""
     w = tm.rest_window()
     flat = w == 1.0
     compared = 0
+    steps_cached, steps_compared = set(), set()
     for pj in sorted(glob.glob(os.path.join(PROBLEMS, '*', 'problem.json'))):
         meta = json.load(open(pj))
         folder = os.path.dirname(pj)
         name = os.path.basename(folder)
+        st = tm.load(folder).st
         for key, r in meta['references'].items():
-            hits = glob.glob(os.path.join(TESTBED_CACHE, f"{name}_{key}_{meta['structure']['sha256'][:12]}_*.npz"))
-            if not hits:
+            if glob.glob(os.path.join(TESTBED_CACHE, f"{name}_{key}_{meta['structure']['sha256'][:12]}_*.npz")):
+                steps_cached.add(_step_of_problem(meta, st))
+            hit = testbed_reference(name, key, meta, st, TESTBED_CACHE)
+            if hit is None:
                 continue
-            z = np.load(hits[0], allow_pickle=True)
+            steps_compared.add(_step_of_problem(meta, st))
+            z = np.load(hit, allow_pickle=True)
             rec = json.load(open(os.path.join(folder, r['file'])))
             for mine, theirs in (('reference', 'R'), ('held_out', 'R_held_out'), ('reachable', 'R_reach')):
                 f = rec['files'][mine]
@@ -210,7 +261,7 @@ def test_references_equal_the_testbeds_bit_for_bit():
                 assert np.array_equal(x[:, flat], z[theirs][:, flat]), (name, key, mine)
                 assert np.array_equal(x, z[theirs] * w), (name, key, mine)
             compared += 1
-    assert compared > 0
+    assert compared > 0 and steps_compared == steps_cached, (steps_compared, steps_cached)
 
 
 @pytest.mark.skipif(not (PROBLEMS and TESTBED_CACHE and RANDOM),
