@@ -168,8 +168,8 @@ def test_the_disk_guard_stops_the_making(tmp_path):
 def _scheduled(tmp_path, names):
     """Run the job list (structure, jobs) through the batch's own scheduling, 9 workers, 4 structures on disk, 24x12
     at most 3 at once, with the making and the runs stood in for by short waits. Returns the batch, the trace of
-    (time, jobs running, structure) at every start and end, and the 24x12 jobs on disk still to start each time a
-    24x12 structure is made."""
+    (time, jobs running, structure) at every start and end, and the 24x12 jobs still to start each time a 24x12
+    structure is made: on disk, and those of the structures waiting on a member being made or made."""
     import threading
     import time
     a = types.SimpleNamespace(out=str(tmp_path / 'runs'), name='mix', runner=__file__, problems=str(tmp_path / 'work'),
@@ -195,7 +195,10 @@ def _scheduled(tmp_path, names):
         if '24x12' in s:
             with lock:
                 queued.append(sum(len(b.unstarted[x]) for x in b.order_s if x != s and '24x12' in x
-                                  and b.state[x] in ('making', 'made')))
+                                  and b.state[x] in ('making', 'made'))
+                              + sum(len(b.unstarted[d]) for x in b.order_s if x != s and '24x12' in x
+                                    and b.state[x] in ('making', 'made') for d in b.dependents[x]
+                                    if d != s and b.state[d] == 'waiting' and b.needed[d]))
         time.sleep(0.005)
         return True
     b.job, b.generate = job, generate
@@ -223,6 +226,19 @@ def test_the_workers_stay_filled_while_big_system_jobs_remain(tmp_path):
     _, _, queued = _scheduled(tmp_path / 'big', [(f'frame-24x12-realistic_s{i:02d}', 6) for i in range(10)]
                               + [(f'frame-6x6-realistic_s{i:02d}', 6) for i in range(2)])
     assert len(queued) == 10 and max(queued) < 3
+
+
+def test_a_member_counts_for_the_jobs_of_the_structures_waiting_on_it(tmp_path):
+    """24x12 linear structures, each taking its scale from a realistic member with no jobs of its own: a member being
+    made, or made while its dependent waits, counts for that dependent's jobs, so the members are made one at a time
+    as the cap needs them (counting only the jobs on disk makes every member at once, as at the amended study's
+    start), and every dependent is made and run."""
+    names = ([(f'frame-24x12_s{i:02d}', 6) for i in range(8)]
+             + [(f'frame-6x6-realistic_s{i:02d}', 12) for i in range(10)])
+    b, trace, queued = _scheduled(tmp_path / 'members', names)
+    assert len(queued) == 16 and max(queued) < 3
+    assert sum(1 for s in b.order_s if s.startswith('frame-24x12-realistic')) == 8
+    assert all(b.state[s] == 'deleted' for s in b.order_s if '24x12' in s)
 
 
 def test_the_agent_wrapper_writes_a_valid_plist_and_the_batch_command(tmp_path):

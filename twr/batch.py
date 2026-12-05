@@ -25,9 +25,11 @@ which is then a work folder: a structure is made, its cases are written into --c
 deleted when its jobs are done. A member (twr_model.member_of) is made before the structures that take their scale
 from it, and kept until they are made, even when it has no jobs of its own. At most --resident structures with jobs
 left are on disk at once (2 by default); while the jobs on disk are fewer than the workers, the next structure is made.
-The structures are made with the frames interleaved: a --big-systems structure only while the big-system jobs on disk
-still to start are fewer than --big-at-once, enough to keep that cap busy, and otherwise the next structure of another
-frame, so the other workers are kept busy while big-system jobs remain.
+The structures are made with the frames interleaved: a --big-systems structure only while the big-system jobs still
+to start are fewer than --big-at-once, enough to keep that cap busy, and otherwise the next structure of another
+frame, so the other workers are kept busy while big-system jobs remain. The jobs still to start are those on disk and
+those of the structures waiting on a member being made or made (a member counts for its dependents' jobs), and a
+structure whose member is made is made next.
 No structure is made while the free disk is under --min-free-make-gb (--min-free-gb when not given): the runs of the
 structures already made go on, and the batch then ends. A structure whose jobs are all scored is not made again
 unless a structure still to run takes its scale from it; a structure folder left by an earlier start that did not end
@@ -386,9 +388,12 @@ class Batch:
 
     def next_to_make(self):
         """The next structure to make, the frames interleaved: a big system's structure only while the big-system jobs
-        on disk still to start are fewer than --big-at-once (enough to keep the big systems' cap busy, and no more),
-        else the first other structure in the order. A structure whose member is not yet made waits for it."""
-        big_left = sum(len(self.unstarted[s]) for s in self.order_s
+        still to start are fewer than --big-at-once (enough to keep the big systems' cap busy, and no more), else the
+        first other structure in the order. The jobs still to start are those on disk and those of the structures
+        waiting on a member that is being made or is made: a member counts for its dependents' frame and their jobs.
+        A structure whose member is not yet made waits for it; one whose member is made comes first (its jobs are
+        already counted, and its member's folder is deleted once it is made)."""
+        big_left = sum(self.promised(s) for s in self.order_s
                        if self.state[s] in ('making', 'made') and system_of(s) in self.big)
         want_big = big_left < self.a.big_at_once
         first = None
@@ -397,11 +402,19 @@ class Batch:
                 m = tm.member_of(s)
                 if m in self.state and self.state[m] in ('waiting', 'making'):
                     continue                       # its member first (it comes earlier in the order)
+                if m in self.state and self.state[m] == 'made':
+                    return s                       # its member is made: its jobs are counted already
                 if (system_of(s) in self.big) == want_big:
                     return s
                 if first is None and want_big:
                     first = s                      # no big system's structure may be made: the first other one
         return first
+
+    def promised(self, s):
+        """The jobs still to start that structure s (being made or made) stands for: its own, and those of the
+        structures waiting on it as their member."""
+        return len(self.unstarted[s]) + sum(len(self.unstarted[d]) for d in self.dependents[s]
+                                            if self.state[d] == 'waiting' and self.needed[d])
 
     def pick(self):
         """The next task: ('make', s) or ('run', job), or None when nothing may start now."""
