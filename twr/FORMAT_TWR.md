@@ -314,7 +314,63 @@ either side of its line:
   model passed it, and the run diverged.
 - In one Field case, the engine left more lines untrusted than the loop did.
 
-The study's results are the shipped engine's only. No result of the Python loop enters any claim.
+Two causes underlie these. First, each producer built its model from its own identification.
+Second, the loop stepped the linear tier with the reference model's triangle hold, while the
+simulator plays the structure's fitted discretization. On the linear tier, the median absolute
+error difference was 1.953 dB over 24 cases, against 0.246 dB over the other 96.
+
+The results of the five built-in laws are the shipped engine's only. A result of the Python loop
+may back a claim only about a law that exists only in Python, and only once the second agreement
+passes its lines. Until then, no result of the Python loop enters any claim.
+
+### The Second Agreement
+
+A second agreement on fresh structures is fixed before any run. Its lines are judged on
+comparison (b).
+
+- **Structures.** The ten families of the first agreement at study seed 3. That seed is not used
+  by any earlier agreement, pilot, screen or tuning set, and it is not held back. The families
+  include the two linear structures and the 24x12 frame. The set has 120 cases, laid out by
+  `agree/jobs.py` as before.
+- **Arms.**
+
+  | Arm | What runs |
+  |---|---|
+  | `hf_own` | The runner with `--write-model`. |
+  | `hf_ideal` | The runner with `--ideal-frf --write-model`. |
+  | `py_given` | The loop with `--ident <the hf_own run>`. |
+  | `py_mguard` | The loop with the exact response for the law and `--guard-ident <the hf_own run>`. |
+  | `py_own` | The loop with its own identification. |
+
+- **Comparisons.**
+  - (b) `hf_own` against `py_given`: the same model is given to both. (b) carries the lines.
+  - (a) `hf_ideal` against `py_mguard`: the law sees the exact response, and the guards see the
+    measured model.
+  - As screened: `hf_own` against `py_own`.
+
+  (a) and the as-screened comparison are reported beside (b), with no line.
+- **Proof pairs.** These run first, before the sample: 10 cases, one per structure (`matrix`,
+  stationary, Own, noise 0), under comparison (a). They must have the same outcome and number of
+  plays, and every play's per-control error must be within a relative 1e-5. On every `hf_ideal`
+  run, the loop's exact response, turned into the engine's convention, must equal the run's file
+  to a relative 1e-9.
+- **Lines.** They are the same as the first agreement's: the same outcome class on at least 95
+  percent of the pairs, and a median |20 log10(e_loop / e_engine)| of at most 0.5 dB.
+- **Per pair.** Each pair is compared card by card.
+  - A pair agrees on its outcome when the outcome class, what ended the run and the top rung are
+    equal, and the plays are within 2, or 10 percent of the larger.
+  - A pair agrees on its readings when each reading is within its tolerance: 0.5 dB for the
+    worst, median and global errors, the top rung's errors, the controls' exposure and the drive
+    readings; 1.0 dB for the per-control errors and the held-out exposure; 0.05 points for the
+    unreachable share; 1 for the counts of controls inside.
+- **Margins.** Every pair that differs on outcome is given its margin to the line that decided
+  it: the divergence rises, the plateau's change, the bound on leaving a rung, the first-drive
+  ratio or the gate. It is read from both runs' judged errors.
+  - A pair within 1 point of the line on both sides (0.5 for a ratio) is reported as near a line.
+  - For each pair of (b) that differs, the loop runs again with noise seeds 12 and 13, and the
+    difference is noise-sized when the loop's three outcomes include the engine's.
+- **Followed to a cause.** Every difference beyond these criteria is followed run by run to a
+  cause. It is then either fixed in the loop or recorded as a known difference with its size.
 
 ## 9. The Python Loop
 
