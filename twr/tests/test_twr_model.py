@@ -210,7 +210,7 @@ def _step_of_cache(st, name, sha12, suffix, cache):
     return None
 
 
-def testbed_reference(name, key, meta, st, cache, other_step=False):
+def _testbed_reference(name, key, meta, st, cache, other_step=False):
     """The testbed's cache file for problem `name`'s reference `key`, made on the same step as the problem (or, with
     `other_step`, on another step: the falsification), or None. A cache may hold one file per step for a structure
     of the linear tier."""
@@ -249,7 +249,7 @@ def test_references_equal_the_testbeds_bit_for_bit():
         for key, r in meta['references'].items():
             if glob.glob(os.path.join(TESTBED_CACHE, f"{name}_{key}_{meta['structure']['sha256'][:12]}_*.npz")):
                 steps_cached.add(_step_of_problem(meta, st))
-            hit = testbed_reference(name, key, meta, st, TESTBED_CACHE)
+            hit = _testbed_reference(name, key, meta, st, TESTBED_CACHE)
             if hit is None:
                 continue
             steps_compared.add(_step_of_problem(meta, st))
