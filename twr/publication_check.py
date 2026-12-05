@@ -50,9 +50,13 @@ def phrase_hash(text):
     return hashlib.sha256(' '.join(_WORD.findall(text.lower())).encode('utf-8')).hexdigest()[:16]
 
 
+GENERIC_ACCOUNTS = frozenset({'runner', 'root'})   # a CI machine's account, a word in the text, not a person's name
+
+
 def _home():
     h = os.path.expanduser('~').rstrip('/')
-    return h, os.path.basename(h).lower()
+    user = os.path.basename(h).lower()
+    return h, ('' if user in GENERIC_ACCOUNTS else user)
 
 
 def check_text(rel, text, names=NAMES, self_file=False):

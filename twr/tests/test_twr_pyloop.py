@@ -13,6 +13,7 @@ from pyloop import harness, laws, parity, run_case as rc
 
 TWR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOL = parity.TOL
+CLOSED_LOOP_TOL = parity.CLOSED_LOOP_TOL
 
 
 def test_parity_with_the_crate_matrix_gradient_paired_and_prediction():
@@ -23,7 +24,8 @@ def test_parity_with_the_crate_matrix_gradient_paired_and_prediction():
 
 def test_parity_with_the_crate_followed_closed_loop():
     rows = parity.closed_loop_rows(os.path.join(parity.DATA, 'mimo_twr_followed_parity.json'), 'followed')
-    assert len(rows) == 30 and all(r[2] < TOL for r in rows), [r for r in rows if not r[2] < TOL]
+    bad = [r for r in rows if not r[2] < CLOSED_LOOP_TOL]
+    assert len(rows) == 30 and not bad, bad
 
 
 def test_parity_with_the_crate_tempered_closed_loop():

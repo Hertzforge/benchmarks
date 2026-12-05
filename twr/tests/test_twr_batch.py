@@ -53,7 +53,8 @@ def test_every_run_starts_with_one_thread_per_library_under_nice_10(tmp_path, mo
 def test_workers_default_to_half_the_cores_and_at_most_nine():
     assert batch.default_workers(18) == 9 and batch.default_workers(8) == 4 and batch.default_workers(1) == 1
     assert batch.default_workers(64) == 9
-    n = int(subprocess.run(['sysctl', '-n', 'hw.ncpu'], capture_output=True, text=True).stdout)
+    q = subprocess.run(['sysctl', '-n', 'hw.ncpu'], capture_output=True, text=True)
+    n = int(q.stdout) if q.returncode == 0 and q.stdout.strip() else os.cpu_count()   # Linux has no hw.ncpu
     assert batch.cores() == n and batch.default_workers() == min(9, n // 2)
     assert batch.CPU_SHARE == 0.5 and batch.DEFAULT_NICE == 10
 
@@ -241,6 +242,7 @@ def test_a_member_counts_for_the_jobs_of_the_structures_waiting_on_it(tmp_path):
     assert all(b.state[s] == 'deleted' for s in b.order_s if '24x12' in s)
 
 
+@pytest.mark.skipif(sys.platform != 'darwin', reason='a launchd agent: macOS only (plutil checks the plist)')
 def test_the_agent_wrapper_writes_a_valid_plist_and_the_batch_command(tmp_path):
     env = dict(os.environ, TWR_AGENT_DRY='1', PYTHON='/opt/py/bin/python')
     q = subprocess.run(['sh', os.path.join(TWR, 'start_agent.sh'), 'hf.twr.t', str(tmp_path / 'ld'), '--',

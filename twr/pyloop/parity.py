@@ -23,6 +23,8 @@ from pyloop import candidates as cd, lawmath as lm, laws  # noqa: E402
 
 DATA = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'tests', 'data')
 TOL = 1e-12
+CLOSED_LOOP_TOL = 1e-11   # `followed` revises its model play by play, so its rounding builds up: equal
+                          # on macOS, 2.7e-12 at most on Linux's numpy, whose linear algebra rounds differently
 
 
 def _arr(x):
