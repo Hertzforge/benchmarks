@@ -1,5 +1,6 @@
 """The Python loop: parity with the product's law math crate, the built-in laws' mapping, the run file it writes,
 and the whole chain (case, loop, record, scorer, batch) on the tiny structure."""
+import itertools
 import json
 import os
 import subprocess
@@ -632,3 +633,96 @@ def test_a_play_is_limited_only_when_the_guards_cap_is_tighter_than_the_laws_own
     assert harness.step_limited(dict(clamped_lines=0, peak_scale_min=0.9), (3.0, 3.0, 40.0), (6.0, 6.0, 40.0), True)
     assert not harness.step_limited(dict(clamped_lines=0, peak_scale_min=0.9), (3.0, 9.0, 40.0), (6.0, 6.0, 40.0),
                                     True)
+
+
+def _watch_rs(target, own, Y, abort_frac, alarm_frac, points_out):
+    """watch.rs's control loop, sample by sample, as written there (one block, every control to the end)."""
+    pk = [min(np.max(np.abs(t - t.mean())), np.max(np.abs(o - o.mean()))) for t, o in zip(target, own)]
+    trips, alarmed = [], []
+    for c in range(Y.shape[0]):
+        s = rs = 0.0
+        row, al = 0, False
+        abort, alarm = abort_frac * pk[c], alarm_frac * pk[c]
+        for i in range(Y.shape[1]):
+            v, r = Y[c, i], target[c, i]
+            s += v
+            rs += r
+            e = abs((v - s / (i + 1)) - (r - rs / (i + 1)))
+            if e > abort:
+                row += 1
+                if row >= max(points_out, 1):
+                    trips.append((i, c, e))
+                    break
+            else:
+                row = 0
+            if e > alarm and not al:
+                al = True
+                alarmed.append((i, c))
+    return min(trips) if trips else None, alarmed
+
+
+@pytest.mark.parametrize('points_out', [1, 8, 64])
+def test_the_envelope_watch_is_the_engines_sample_by_sample(points_out):
+    """The loop's envelope watch against watch.rs restated sample by sample: about running means, on the target, the
+    band a fraction of the target's peak no more than the reference's, and the trip at the points_out-th sample in a
+    row over it."""
+    rng = np.random.default_rng(4)
+    own = rng.standard_normal((3, 4000))
+    target = 0.6 * own + 0.1 * rng.standard_normal((3, 4000))
+    drift = np.linspace(0, 1.5, 4000) * rng.standard_normal((3, 4000)) + np.r_[np.zeros(2000), np.ones(2000)]
+    for (tg, ow), frac in itertools.product(((target, own), (own, target)), (0.5, 1.0, 3.0)):
+        Y = tg + drift      # the second pair: a target whose peak is over the reference's, so the band is the latter's
+        want, alarmed = _watch_rs(tg, ow, Y, frac, 0.25, points_out)
+        trip, alarms = harness.engine_envelope(tg, ow, Y, frac, 0.25, points_out)
+        if want is None:
+            assert trip is None
+            assert alarms == len(alarmed)
+        else:
+            assert (trip['frame'], trip['control']) == want[:2] and abs(trip['value'] - want[2]) < 1e-12
+            assert alarms == len({c for i, c in alarmed if i < want[0]})
+
+
+def _watched(decide_reachable, guard_abort=0.5):
+    """The tiny structure's three controls on two drives and a random reference, mostly out of reach; the exact model,
+    so the seed's response is the reachable part."""
+    import types
+    from pyloop import ident, lawmath as lm
+    st = fitted_structure()
+    bench = types.SimpleNamespace(st=st, controls=np.array([0, 1, 2]), n=3, m=2, name='t', tier='none', frame='',
+                                  sha256='0')
+    model = ident.small_signal(bench, 8192.0)
+    R = 0.01 * np.random.default_rng(1).standard_normal((3, 8192))
+    grid = lm.ModelGrid(model['df_hz'], model['H'], model['trusted'])
+    reach = lm.predict(grid, 8192.0, (20.0, 2000.0), np.ones(3), R)['reachable']
+    harness.GUARDS['_watch'] = dict(harness.GUARDS['runner_widened'], envelope_abort=guard_abort, envelope_samples=1)
+    try:
+        return harness.run(bench, laws.make('matrix'), R, None, model, guard='_watch', ladder=(-6.0, 0.0),
+                           max_plays=2, gate=0.10, noise_rel=0.0, seed=11, engine_rules=True,
+                           decide=reach if decide_reachable else None)
+    finally:
+        harness.GUARDS.pop('_watch', None)
+
+
+def test_the_envelope_watch_judges_a_control_against_what_it_is_judged_against():
+    """A control judged against the reachable reference is watched against it, with a band of the reachable
+    reference's peak (the engine's `control_envelope`): a response that is the reachable part does not trip. Watched
+    against the reference, the unreachable part trips it on the first play."""
+    out = _watched(True)
+    assert out['end'] != 'envelope_abort' and len(out['plays']) >= 2
+    out = _watched(False)
+    assert out['end'] == 'envelope_abort' and len(out['plays']) == 1
+    t = out['plays'][0]['envelope_trip']
+    assert t['value'] > t['bound'] and f"frame {t['frame']}" in out['end_detail']
+
+
+def test_the_envelope_watch_trips_on_the_first_control_and_counts_alarms_before_the_trip():
+    """Two controls over the abort band at the same frame: the trip is the first control's (the engine judges the
+    controls in order). An excursion over the alarm band after the trip raises no alarm; one before it does."""
+    target = np.tile(np.sin(np.arange(1000) * 0.05), (3, 1))
+    Y = target.copy()
+    Y[1, 50] += 0.4                       # over the alarm band (0.25) and under the abort band (1.0), before the trip
+    Y[[0, 2], 100] += 5.0                 # over the abort band, both at frame 100
+    Y[1, 200] += 0.4                      # over the alarm band, after the trip
+    Y[0, 300] += 0.4
+    trip, alarms = harness.engine_envelope(target, target, Y, 1.0, 0.25, 1)
+    assert (trip['control'], trip['frame']) == (0, 100) and alarms == 1

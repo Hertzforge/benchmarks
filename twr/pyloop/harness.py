@@ -172,6 +172,43 @@ def step_limited(ls, guard_limits, law_limits=None, engine=False):
     return bool(line or peak)
 
 
+def peak_about_mean(x):
+    """Per row: the largest |x - the row's mean|."""
+    x = np.atleast_2d(np.asarray(x, float))
+    return np.max(np.abs(x - x.mean(axis=1, keepdims=True)), axis=1)
+
+
+def engine_envelope(target, own, Y, abort_frac, alarm_frac, points_out):
+    """The engine's envelope watch on one play (`watch.rs`, `BlockJudge::judge`; its bands from `run.rs`
+    `control_envelope` and `watch_plan`), every array at full level (the watch's, at a rung, are all scaled alike).
+    Each control's response and its target (the reachable reference for a control judged reachable, else its
+    reference) are each taken about their running means over the play's frames so far, and the error is the
+    absolute difference. The bands are fractions of `envelope_peak`, the target's peak about its mean but never
+    more than the reference's (`own`; `REACHABLE_BAND_FACTOR` 1). A control trips at the `points_out`-th sample in
+    a row over the abort band. (A widened tolerance grows both bands by the unreachable part; the loop answers a
+    hold by judging reachable only, so no control is widened here.)
+    Returns (trip, alarms): the earliest trip as dict(control, frame, value, bound), or None; and the number of
+    controls over the alarm band at some frame before the trip."""
+    target, Y = np.asarray(target, float), np.asarray(Y, float)
+    k = np.arange(1, Y.shape[1] + 1)
+    e = np.abs((Y - np.cumsum(Y, axis=1) / k) - (target - np.cumsum(target, axis=1) / k))
+    pk = np.minimum(peak_about_mean(target), peak_about_mean(own))
+    abort, alarm = abort_frac * pk[:, None], alarm_frac * pk[:, None]
+    p = max(int(points_out), 1)
+    over = e > abort
+    c = np.cumsum(np.concatenate([np.zeros((over.shape[0], 1)), over], axis=1), axis=1)
+    run_end = np.zeros_like(over)
+    run_end[:, p - 1:] = (c[:, p:] - c[:, :-p]) >= p          # sample i ends p samples in a row over the band
+    trip, last = None, Y.shape[1]
+    for i in range(Y.shape[0]):
+        hit = np.flatnonzero(run_end[i])
+        if hit.size and hit[0] < last:
+            last = int(hit[0])
+            trip = dict(control=i, frame=last, value=float(e[i, last]), bound=float(abort[i, 0]))
+    alarms = int(np.sum(np.any((e > alarm)[:, :last], axis=1)))
+    return trip, alarms
+
+
 def run_length_over(mask, k):
     """Per row: True where `mask` holds for at least k consecutive samples."""
     if mask.shape[1] < k:
@@ -416,8 +453,14 @@ def run(bench, law, reference, ideal, model, guard='widened', seed=11, carry_sta
                                            and not k.startswith('overtest')))
                 rd['exposure'] = ex
             rd['drive_norm'] = float(np.sqrt(np.sum(np.mean(D ** 2, axis=1))))
-            ep = np.abs((reference - Y) - (reference - Y).mean(axis=1, keepdims=True))   # the product's guard: its reference
-            alarm = int(np.sum(run_length_over(ep > g['envelope_alarm'] * ref_peak[:, None], g['envelope_samples'])))
+            trip = None
+            if engine_rules:      # the engine's watch: on the target, about running means, at its band
+                trip, alarm = engine_envelope(reference if decide is None else decide, reference, Y,
+                                              np.inf if g['envelope_abort'] is None else g['envelope_abort'],
+                                              g['envelope_alarm'], g['envelope_samples'])
+            else:
+                ep = np.abs((reference - Y) - (reference - Y).mean(axis=1, keepdims=True))   # the product's guard: its reference
+                alarm = int(np.sum(run_length_over(ep > g['envelope_alarm'] * ref_peak[:, None], g['envelope_samples'])))
             row = dict(rung_db=rung, play=k + 1, **rd,
                        drive_rms_v=(np.sqrt(np.mean(Dp ** 2, axis=1)) / amp_gain).tolist(),
                        drive_peak_v=(np.max(np.abs(Dp), axis=1) / amp_gain).tolist(),
@@ -432,11 +475,14 @@ def run(bench, law, reference, ideal, model, guard='widened', seed=11, carry_sta
             row['limited'] = bool(capped[k])
             if decide is not None:
                 row['decided_worst_rms_err_pct'] = 100 * worst
-            if g['envelope_abort'] is not None and np.any(
-                    run_length_over(ep > g['envelope_abort'] * ref_peak[:, None], g['envelope_samples'])):
+            if trip is not None or (not engine_rules and g['envelope_abort'] is not None and np.any(
+                    run_length_over(ep > g['envelope_abort'] * ref_peak[:, None], g['envelope_samples']))):
                 row['law_s'] = None
+                if trip is not None:
+                    row['envelope_trip'] = trip
                 out['plays'].append(row)
-                end, detail = 'envelope_abort', f'rung {rung} play {k + 1}'
+                end, detail = 'envelope_abort', f'rung {rung} play {k + 1}' + (
+                    '' if trip is None else f' control {trip["control"]} frame {trip["frame"]}')
                 break
             if getattr(law, 'yardstick', False):
                 row['law_s'] = None
