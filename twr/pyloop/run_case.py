@@ -150,6 +150,12 @@ def turn_proof(run_dir, case_path, root):
     return float(np.max(np.abs(m['H'] - H)) / np.max(np.abs(H)))
 
 
+def out_of_reach_pct(pred):
+    """What the engine judges the hold on, per control (its `out_of_reach_pct`): the part unreachable on the trusted
+    lines and the untrusted share together, the root of the sum of their squares (they lie on different lines)."""
+    return np.hypot(np.asarray(pred['unreachable_pct'], float), np.asarray(pred['not_judged_pct'], float))
+
+
 def turned(model, turn, fs):
     """A loop's model in the engine's alignment: the response times exp(+j w turn / fs)."""
     if not turn:
@@ -337,9 +343,9 @@ def run_case(case_path, root, out_dir, ident_kind='random', record=False, guard_
     guard_model = given if given is not None else model
     grid = lm.ModelGrid(guard_model['df_hz'], guard_model['H'], guard_model['trusted'])
     pred = lm.predict(grid, fs, band, np.ones(bench.n), R)
-    unreach = np.asarray(pred['unreachable_pct'], float)
+    out_of_reach = out_of_reach_pct(pred)
     gate = harness.GATE
-    over = unreach > 100 * gate
+    over = out_of_reach > 100 * gate
     widened = c['run']['guard'] == 'widened'
     decide = None
     if c['run']['judge_reachable']:             # every control judged against the prediction's reachable reference
@@ -499,7 +505,7 @@ def run_file(c, raw, st, case, out, ladder, law_id, model, pred, hold, held, rf,
         identification=ident_rec,
         prediction=dict(unreachable_pct=np.asarray(pred['unreachable_pct']).tolist(),
                         not_judged_pct=np.asarray(pred['not_judged_pct']).tolist(),
-                        out_of_reach_pct=np.asarray(pred['unreachable_pct']).tolist(), **hold,
+                        out_of_reach_pct=out_of_reach_pct(pred).tolist(), **hold,
                         condition_max=float(np.max(pred['condition'])),
                         condition_median=float(np.median(pred['condition'][np.isfinite(pred['condition'])])),
                         condition_lines=int(np.sum(np.isfinite(pred['condition'])))),

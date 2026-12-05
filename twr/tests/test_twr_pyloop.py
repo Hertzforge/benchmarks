@@ -261,6 +261,31 @@ def test_an_own_case_answers_a_hold_under_widened_and_ends_held_under_default(ti
     assert d['outcome']['class'] == 'held' and not d['prediction']['hold_answered']
 
 
+def test_the_hold_is_judged_on_the_unreachable_part_and_the_untrusted_share_together(tiny_cases, tmp_path,
+                                                                                       monkeypatch):
+    """The engine holds a control on what is out of reach: the part unreachable on the trusted lines and the share on
+    lines it does not trust, root of the sum of their squares (its `out_of_reach_pct`). A control under the gate on
+    each alone and over it on both is held; the run file's `out_of_reach_pct` is that number."""
+    root, _, _, cases = tiny_cases
+    real = rc.lm.predict
+
+    def shares(*a, **k):
+        p = real(*a, **k)
+        p['unreachable_pct'] = np.array(p['unreachable_pct'], float)
+        p['not_judged_pct'] = np.array(p['not_judged_pct'], float)
+        p['unreachable_pct'][:] = 1.0
+        p['not_judged_pct'][:] = 1.0
+        p['unreachable_pct'][0], p['not_judged_pct'][0] = 8.0, 8.0          # hypot 11.3 over the 10 percent gate
+        return p
+    monkeypatch.setattr(rc.lm, 'predict', shares)
+    c = json.load(open(cases[0]))
+    rc.main([cases[0], '--root', root, '--out', str(tmp_path / 'w')])
+    w = json.load(open(tmp_path / 'w' / 'run.json'))
+    assert w['prediction']['held'] and w['prediction']['held_controls'] == [c['controls'][0]]
+    assert abs(w['prediction']['out_of_reach_pct'][0] - np.hypot(8.0, 8.0)) < 1e-6
+    assert abs(w['prediction']['out_of_reach_pct'][1] - np.hypot(1.0, 1.0)) < 1e-6
+
+
 def test_the_first_drive_check_reads_about_one_for_the_ideal_drive(tiny_problem):
     import twr_model as tm
     from pyloop import ident, lawmath as lm
