@@ -472,10 +472,10 @@ def summary(rows):
     out = dict(all=block(rows))
     for key in ('law', 'kind', 'frame', 'record', 'ref', 'version'):
         out[f'by_{key}'] = {v: block([r for r in rows if r[key] == v]) for v in sorted({r[key] for r in rows})}
-    out['by_law_and_kind'] = {f'{l} | {k}': block([r for r in rows if r['law'] == l and r['kind'] == k])
+    out['by_law_and_kind'] = {f'{l}, {k}': block([r for r in rows if r['law'] == l and r['kind'] == k])
                               for l in sorted({r['law'] for r in rows}, key=law_rank)
                               for k in sorted({r['kind'] for r in rows})}
-    out['by_law_and_ref'] = {f'{l} | {f}': block([r for r in rows if r['law'] == l and r['ref'] == f])
+    out['by_law_and_ref'] = {f'{l}, {f}': block([r for r in rows if r['law'] == l and r['ref'] == f])
                              for l in sorted({r['law'] for r in rows}, key=law_rank)
                              for f in sorted({r['ref'] for r in rows})}
     return out
