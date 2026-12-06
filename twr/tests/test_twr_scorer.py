@@ -165,3 +165,52 @@ def test_a_play_cut_short_has_no_drive_and_the_card_still_reads(tmp_path):
     rd, root = fake(tmp_path, [play(1, -6.0, [30.0, 20.0], drive_pk=0.7), cut], 'tripped')
     c = sc.score(rd, root)
     assert c['drive']['largest_peak_v'] == 0.7 and c['exposure']['plays'] == 1
+
+
+def cut_short(rd, index, guard='envelope'):
+    """The run file with play `index` cut short at full level by the guard, as the runner writes it: every reading of
+    the play null and no exposure, and the run tripped by that guard."""
+    run = json.load(open(os.path.join(rd, 'run.json')))
+    p = next(p for p in run['plays'] if p['index'] == index)
+    assert p['full_level']
+    p.update(rms_error_pct=None, worst_control=None, worst_rms_error_pct=None, global_rms_error_pct=None,
+             rms_error_full_pct=None, worst_rms_error_full_pct=None, drive_rms_v=None, drive_peak_v=None,
+             exposure=None, trip=dict(kind=guard, channel='c02', value=2.0, bound=1.0))
+    run['outcome'].update({'class': 'tripped', 'reached_end': False, 'guard': guard, 'channel': 'c02',
+                           'final_worst_rms_error_pct': None, 'final_worst_rms_error_full_pct': None,
+                           'best_worst_rms_error_pct': None})
+    json.dump(run, open(os.path.join(rd, 'run.json'), 'w'))
+
+
+def test_a_full_level_play_cut_short_leaves_the_last_play_with_readings_as_the_ends_play(tmp_path):
+    rd, root = fake(tmp_path, [play(1, -3.0, [30.0, 20.0]), play(2, 0.0, [8.0, 4.0]), play(3, 0.0, [9.0, 4.0])])
+    cut_short(rd, 3)
+    c = sc.score(rd, root)
+    assert c['ends']['inside'] is True and c['error']['play'] == 2 and c['error']['worst_pct'] == 8.0
+    assert c['plays'] == dict(to_first_full_level_pass=2, total=3, full_level=2, scored=3, cap=40)
+    assert c['completion']['outcome'] == 'tripped' and c['completion']['guard'] == 'envelope'
+    assert c['exposure']['plays'] == 2 and c['drive']['last_full_level_norm_over_yardstick'] is not None
+
+
+def test_a_run_whose_full_level_plays_all_lack_readings_has_no_ends_play(tmp_path):
+    rd, root = fake(tmp_path, [play(1, -3.0, [30.0, 20.0]), play(2, 0.0, [9.0, 4.0])])
+    cut_short(rd, 2)
+    (tmp_path / 'run' / 'record').mkdir()
+    (tmp_path / 'run' / 'record' / 'record.json').write_text(json.dumps(dict(
+        play=dict(index=2, rung_db=0.0), frames=4096, files={})))
+    c = sc.score(rd, root)
+    assert c['ends']['inside'] is False and c['ends']['inside_strict'] is False
+    assert 'controls_inside' not in c['ends']
+    assert c['error'] is None and c['reachable'] is None
+    assert c['plays'] == dict(to_first_full_level_pass=None, total=2, full_level=1, scored=40, cap=40)
+    assert c['error_at_top_rung']['worst_pct'] is None
+    assert c['drive']['last_full_level_norm_over_yardstick'] is None and c['drive']['largest_peak_v'] == 0.5
+    assert c['exposure']['plays'] == 1
+    assert c['from_record']['taken'] is False
+
+
+def test_a_full_level_play_cut_short_before_a_pass_is_not_the_first_pass(tmp_path):
+    rd, root = fake(tmp_path, [play(1, 0.0, [9.0, 4.0]), play(2, 0.0, [8.0, 4.0])])
+    cut_short(rd, 1)
+    c = sc.score(rd, root)
+    assert c['plays']['to_first_full_level_pass'] == 2 and c['error']['play'] == 2

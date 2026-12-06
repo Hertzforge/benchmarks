@@ -211,6 +211,12 @@ From the run file (every run):
 | 6.8 | Exposure, every play: each channel's worst short-time rms (1,024-frame windows, hop 512, windows over 0.1 of the reference's rms) and peak over the reference's, in dB, at the controls and the held-out gauges; the channels over the line | 3 dB |
 | 6.9 | Drive: the largest drive peak over the yardstick's peak; the last full-level play's drive norm over the yardstick's | 6 dB headroom |
 
+A play cut short by a guard has no readings (its errors, drive and exposure are null) and counts
+only in the plays, the full-level plays and the outcome: "the last full-level play" in 6.1, 6.9
+and the record's readings is the last full-level play that carries readings, a cut-short play is
+never a full-level pass (6.3), and a run whose full-level plays were all cut short has no ends
+play, as a run that never reached full level.
+
 From the record of the last play (`record/`, written for a diagnostic subset; taken only when that
 play is at full level and is the last full-level play):
 
