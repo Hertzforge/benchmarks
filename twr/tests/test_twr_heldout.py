@@ -96,6 +96,9 @@ def launcher(d, *batch_args, go=False):
     with open(os.path.join(fake, 'launchctl'), 'w') as fh:
         fh.write(f'#!/bin/sh\necho "$@" >> {os.path.join(d, "launchctl.calls")}\n')
     os.chmod(os.path.join(fake, 'launchctl'), 0o755)
+    with open(os.path.join(fake, 'plutil'), 'w') as fh:   # macOS's plist check; a no-op where it is absent
+        fh.write('#!/bin/sh\nexit 0\n')
+    os.chmod(os.path.join(fake, 'plutil'), 0o755)
     env = dict(os.environ, PYTHON='python3', PATH=fake + os.pathsep + os.environ['PATH'])
     env.pop('TWR_AUDIT_GO', None)
     return subprocess.run(['sh', os.path.join(TWR, 'heldout', 'start_audit.sh'), suite, 'hf.test.audit_dry',
