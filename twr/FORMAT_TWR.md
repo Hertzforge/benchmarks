@@ -23,6 +23,7 @@ Code, all in `twr/`:
 | `pyloop/` | The Python loop: the five built-in laws restated, run on the same cases, writing the same run format |
 | `agree/` | The agreement set (the runner and the Python loop on the same 120 cases) and its comparison |
 | `make_claims.py` | The claims rule: every claim the rule gives from the study's cards (pair, level, effect), which paper each goes in, the descriptive summary, and the audit's test; the rule is stated in its docstring |
+| `heldout/` | The audit's held-back structures (seeds 110 to 119, replacements from 120: the Random generator's choice, export and stager) and job list, and the audit batch's launcher (`start_audit.sh`, which sets `TWR_HELD_BACK` and starts nothing unless asked) |
 | `publication_check.py` | Every generated or shipped file: no avoided word, no local path, no listed name |
 | `tests/` | `python -m pytest twr/tests`; set `TWR_PROBLEMS` and `MTWR_TESTBED_CACHE` for the bit-identity test |
 
