@@ -280,7 +280,8 @@ def score(run_dir, root):
     plays = run['plays']
     o = run['outcome']
     full = [p for p in plays if p['full_level']]
-    last = full[-1] if full else None
+    read = [p for p in full if p['rms_error_pct'] is not None]    # a play cut short by a guard has no readings
+    last = read[-1] if read else None                              # the ends play
     ctl, ho = s['controls'], s['held_out']
     card = dict(schema='hertzforge-benchmark-twr-card/0.1-draft', scorer_version=SCORER_VERSION,
                 source=run['source'], producer=run['producer'], case_id=run['case_id'],
@@ -307,13 +308,13 @@ def score(run_dir, root):
                                   unreachable_pct=rmeta['info']['unreachable_pct']))
     else:
         card['ends'] = dict(line_pct=GATE_PCT, strict_line_pct=GATE_STRICT_PCT, inside=False, inside_strict=False,
-                            note='no full-level play')
+                            note='no full-level play' if not full else 'no full-level play with readings')
         card['error'] = None
         card['reachable'] = None
     card['error_at_top_rung'] = dict(rung_db=o['top_rung_db'], worst_pct=o['final_worst_rms_error_pct'],
                                      worst_against_reference_pct=o['final_worst_rms_error_full_pct'],
                                      best_worst_pct=o['best_worst_rms_error_pct'])
-    first_pass = next((p['index'] for p in full if p['worst_rms_error_pct'] <= GATE_PCT), None)
+    first_pass = next((p['index'] for p in read if p['worst_rms_error_pct'] <= GATE_PCT), None)
     card['plays'] = dict(to_first_full_level_pass=first_pass, total=len(plays), full_level=len(full),
                          scored=min(len(plays), PLAYS_CAP) if first_pass is not None else PLAYS_CAP,
                          cap=PLAYS_CAP)
@@ -365,6 +366,8 @@ def score(run_dir, root):
         need = 'the run has no record of its last play (record/)'
     elif rec['rung_db'] != 0.0:
         need = f'the recorded play is at {rec["rung_db"]} dB, not full level'
+    elif last is None and full:
+        need = 'the recorded play was cut short; no full-level play has readings'
     elif last is not None and rec.get('index') is not None and rec['index'] != last['index']:
         need = 'the recorded play is not the last full-level play'
     card['from_record'] = dict(taken=need is None, why_not=need)

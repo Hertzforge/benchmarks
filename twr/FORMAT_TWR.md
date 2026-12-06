@@ -22,6 +22,8 @@ Code, all in `twr/`:
 | `pilot.py` | Clock time and disk of a batch, by law, frame and tier, and the projection of a matrix from it |
 | `pyloop/` | The Python loop: the five built-in laws restated, run on the same cases, writing the same run format |
 | `agree/` | The agreement set (the runner and the Python loop on the same 120 cases) and its comparison |
+| `make_claims.py` | The claims rule: every claim the rule gives from the study's cards (pair, level, effect), which paper each goes in, the descriptive summary, and the audit's test; the rule is stated in its docstring |
+| `heldout/` | The audit's held-back structures (seeds 110 to 119, replacements from 120: the Random generator's choice, export and stager) and job list, and the audit batch's launcher (`start_audit.sh`, which sets `TWR_HELD_BACK` and starts nothing unless asked) |
 | `publication_check.py` | Every generated or shipped file: no avoided word, no local path, no listed name |
 | `tests/` | `python -m pytest twr/tests`; set `TWR_PROBLEMS` and `MTWR_TESTBED_CACHE` for the bit-identity test |
 
@@ -179,6 +181,12 @@ and 6 dB for `gradient` and `paired`, each with a 40 dB floor. The tighter of th
 and the law's own limit applies. The runs of record use `widened`. The `default` set measures the
 protective defaults.
 
+A run at `default` can also end before its first play as `held`. The run file's outcome then has
+the class `held`, no engine outcome, no reason and no guard, and no play is recorded. Its detail
+names, for each control it lists, the share of the control's reference that is out of reach
+(unreachable on the trusted lines, or on lines the identification cannot see), over its 10 percent
+gate.
+
 A case (`mtwr-case/1`, the runner's format) names the following:
 
 - the problem's structure, the reference at the controls, the held-out gauges and their
@@ -208,6 +216,12 @@ From the run file (every run):
 | 6.3 | Plays and completion: plays to the first full-level pass; plays scored (the count, or 40 when full level never passes); the outcome class, the guard that ended the run, the top rung, the rungs passed | none |
 | 6.8 | Exposure, every play: each channel's worst short-time rms (1,024-frame windows, hop 512, windows over 0.1 of the reference's rms) and peak over the reference's, in dB, at the controls and the held-out gauges; the channels over the line | 3 dB |
 | 6.9 | Drive: the largest drive peak over the yardstick's peak; the last full-level play's drive norm over the yardstick's | 6 dB headroom |
+
+A play cut short by a guard has no readings (its errors, drive and exposure are null) and counts
+only in the plays, the full-level plays and the outcome: "the last full-level play" in 6.1, 6.9
+and the record's readings is the last full-level play that carries readings, a cut-short play is
+never a full-level pass (6.3), and a run whose full-level plays were all cut short has no ends
+play, as a run that never reached full level.
 
 From the record of the last play (`record/`, written for a diagnostic subset; taken only when that
 play is at full level and is the last full-level play):
