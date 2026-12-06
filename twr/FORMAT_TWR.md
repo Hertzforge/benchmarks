@@ -181,6 +181,12 @@ and 6 dB for `gradient` and `paired`, each with a 40 dB floor. The tighter of th
 and the law's own limit applies. The runs of record use `widened`. The `default` set measures the
 protective defaults.
 
+A run at `default` can also end before its first play as `held`. The run file's outcome then has
+the class `held`, no engine outcome, no reason and no guard, and no play is recorded. Its detail
+names, for each control it lists, the share of the control's reference that is out of reach
+(unreachable on the trusted lines, or on lines the identification cannot see), over its 10 percent
+gate.
+
 A case (`mtwr-case/1`, the runner's format) names the following:
 
 - the problem's structure, the reference at the controls, the held-out gauges and their
